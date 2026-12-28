@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SimRail PL3 Live Map</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- === MAPA NA CAŁYM EKRANIE === -->
+  <main id="map"></main>
+
+  <!-- === LEWY GÓRNY RÓG: ZEGAR, LICZNIKI, ZOOM === -->
+  <div class="hud-top-left">
+    <div class="clock-widget">
+      <div class="clock-time" id="serverClock">--:--:--</div>
+      <div class="clock-date" id="serverDate">--.--.----</div>
+      <div class="clock-stats">
+        <span class="live-dot" id="liveDot" title="Połączenie na żywo (2,5 s)"></span>
+        <span title="Pociągi prowadzone przez graczy / wszystkie">🚆 <b id="statTrains">0/0</b></span>
+        <span class="stat-sep">|</span>
+        <span title="Nastawnie obsadzone przez graczy / wszystkie">🏠 <b id="statStations">0/0</b></span>
+      </div>
+    </div>
+
+    <div class="map-btn-row">
+      <button class="sq-btn" id="btnZoomIn" title="Przybliż">+</button>
+      <button class="sq-btn" id="btnZoomOut" title="Oddal">−</button>
+      <button class="sq-btn" id="btnResetView" title="Widok całej sieci">⊡</button>
+      <button class="sq-btn" id="btnToggleList" title="Lista pociągów i alerty">≡</button>
+    </div>
+  </div>
+
+  <!-- === PRAWY GÓRNY RÓG: SZUKAJ, SUGESTIE, SEMAFORY, USTAWIENIA, SERWER === -->
+  <div class="hud-top-right">
+    <div class="search-expand" id="searchBox">
+      <input id="searchInput" type="search" placeholder="Nr pociągu, stacja, semafor…" autocomplete="off" />
+    </div>
+    <button class="sq-btn" id="btnSearchToggle" title="Szukaj (klawisz /)">⌕</button>
+    <button class="sq-btn has-badge" id="btnToggleSuggestions" title="Sugestie wyprzedzania i tryb dyżurnego (EDR)">
+      💡
+      <span class="mini-badge" id="suggBadge">0</span>
+    </button>
+    <button class="sq-btn" id="btnLegend" title="Legenda semaforów PKP Ie-1 (S1–S13)">🚦</button>
+    <button class="sq-btn" id="btnSettings" title="Ustawienia mapy i warstw">⚙</button>
+    <select id="serverSelect" class="srv-select" title="Wybierz serwer SimRail">
+      <option value="pl3">PL3</option>
+    </select>
+  </div>
+
+  <!-- Popover ustawień (ukryty domyślnie) -->
+  <div class="settings-popover is-hidden" id="settingsPopover">
+    <div class="pop-title">Widok mapy</div>
+    <label class="pop-row">
+      <span>Podkład</span>
+      <select id="baseMapSelect" class="srv-select" style="font-size:11px;padding:3px 6px;">
+        <option value="osmDark">Ciemny spokojny (OSM)</option>
+        <option value="esriDark">Ultra-ciemny (Esri)</option>
+        <option value="osm">Jasny (OSM)</option>
+      </select>
+    </label>
+    <label class="pop-row">
+      <span>Tory kolejowe</span>
+      <select id="railStyleSelect" class="srv-select" style="font-size:11px;padding:3px 6px;">
+        <option value="thin">Cienkie białe/szare</option>
+        <option value="color">Kolorowe (ORM)</option>
+        <option value="none">Ukryj tory</option>
+      </select>
+    </label>
+    <label class="pop-check"><input type="checkbox" id="lyrSpeed" /> Prędkości szlakowe (Vmax)</label>
+    <label class="pop-check"><input type="checkbox" id="lyrSignals" /> Semafory OSM</label>
+    <label class="pop-check"><input type="checkbox" id="lyrLabels" checked /> Numery pociągów</label>
+    <div class="pop-divider"></div>
+    <label class="pop-check"><input type="checkbox" id="chkSound" /> Dźwięk wjazdu w strefę 5 km</label>
+    <div class="pop-foot" id="graphStatsFoot">Graf semaforów: —</div>
+  </div>
+
+  <!-- === LEWY DOLNY RÓG: PROSTE PRZEŁĄCZNIKI === -->
+  <div class="hud-bottom-left">
+    <label><input type="checkbox" id="lyrTrains" checked /> Pociągi</label>
+    <label><input type="checkbox" id="lyrStations" checked /> Nastawnie</label>
+  </div>
+
+  <!-- === WYSUWANY PANEL: LISTA POCIĄGÓW / ALERTY (DOMYŚLNIE ZAMKNIĘTY) === -->
+  <aside class="side-drawer is-left is-closed" id="listDrawer">
+    <div class="drawer-head">
+      <div class="tab-group">
+        <button class="tab-btn is-active" data-list-tab="trains">Pociągi</button>
+        <button class="tab-btn" data-list-tab="alerts">Alerty <span class="tab-count" id="alertBadge">0</span></button>
+      </div>
+      <button class="icon-close" id="btnCloseList" title="Zamknij">✕</button>
+    </div>
+
+    <div class="drawer-controls" id="listFiltersWrap">
+      <div class="chip-row">
+        <button class="chip is-active" data-filter="all">Wszystkie</button>
+        <button class="chip" data-filter="player">Gracze</button>
+        <button class="chip" data-filter="red">Na S1</button>
+        <button class="chip" data-filter="restricted">≤100</button>
+        <button class="chip" data-filter="delayed">Opóźn.</button>
+        <button class="chip" data-filter="cargo">Towarowe</button>
+      </div>
+      <div class="sort-line">
+        <span id="listCountText">0 składów</span>
+        <select id="sortSelect">
+          <option value="delay">Opóźnienie ↓</option>
+          <option value="waitRed">Czeka na S1 ↓</option>
+          <option value="speed">Prędkość ↓</option>
+          <option value="number">Numer ↑</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="drawer-scroll" id="listDrawerBody"></div>
+  </aside>
+
+  <!-- === WYSUWANY PANEL: SUGESTIE WYPRZEDZANIA & DYŻURNY (DOMYŚLNIE ZAMKNIĘTY) === -->
+  <aside class="side-drawer is-right is-closed" id="suggDrawer">
+    <div class="drawer-head">
+      <div class="tab-group">
+        <button class="tab-btn is-active" data-sugg-tab="overtake">Sugestie wyprzedzania</button>
+        <button class="tab-btn" data-sugg-tab="edr">Moja nastawnia</button>
+      </div>
+      <button class="icon-close" id="btnCloseSugg" title="Zamknij">✕</button>
+    </div>
+
+    <div class="drawer-controls" id="suggPostBar">
+      <label class="post-bar-label">
+        <span>Moja nastawnia:</span>
+        <select id="dispatcherStationSelect" class="srv-select" style="flex:1;min-width:0;"></select>
+      </label>
+      <label class="pop-check" id="onlyMyPostWrap" style="margin-top:4px;font-size:11px;color:#94a3b8;">
+        <input type="checkbox" id="chkOnlyMyPost" /> Filtruj w pobliżu mojej nastawni
+      </label>
+    </div>
+
+    <div class="drawer-scroll" id="suggDrawerBody"></div>
+  </aside>
+
+  <!-- === PŁYWAJĄCA KARTA POCIĄGU / STACJI (JAK NA ZDJĘCIU #2) === -->
+  <section class="detail-card is-hidden" id="detailCard"></section>
+
+  <!-- === MODAL: POWIĘKSZONE ZDJĘCIE / WIDOK SEMAFORA === -->
+  <div class="modal-backdrop is-hidden" id="signalModal">
+    <div class="modal-box is-narrow">
+      <div class="modal-head">
+        <h2 id="signalModalTitle">Szczegóły semafora</h2>
+        <button class="icon-close" data-close-modal="signalModal">✕</button>
+      </div>
+      <div class="modal-body" id="signalModalBody"></div>
+    </div>
+  </div>
+
+  <!-- === MODAL: PEŁNY ROZKŁAD JAZDY (EDR) === -->
+  <div class="modal-backdrop is-hidden" id="timetableModal">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h2 id="timetableModalTitle">Rozkład jazdy</h2>
+        <button class="icon-close" data-close-modal="timetableModal">✕</button>
+      </div>
+      <div class="modal-body" id="timetableModalBody"></div>
+    </div>
+  </div>
+
+  <!-- === MODAL: LEGENDA SEMAFORÓW PKP Ie-1 === -->
+  <div class="modal-backdrop is-hidden" id="legendModal">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h2>Legenda semaforów świetlnych PKP Ie-1 (S1–S13, Sz, Ms2)</h2>
+        <button class="icon-close" data-close-modal="legendModal">✕</button>
+      </div>
+      <div class="modal-body" id="legendModalBody"></div>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toastContainer"></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="semaphores.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
