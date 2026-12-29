@@ -343,10 +343,14 @@ body {
   border-color: #38bdf8;
   box-shadow: 0 0 12px rgba(56, 189, 248, 0.85);
 }
+.leaflet-container .leaflet-marker-pane .st-avatar-sq img,
 .st-avatar-sq img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: 100% !important;
+  max-height: 100% !important;
+  object-fit: cover !important;
+  object-position: center !important;
   display: block;
 }
 .st-pill {
@@ -449,10 +453,14 @@ body {
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.78);
   position: relative;
 }
+.leaflet-container .leaflet-marker-pane .tr-avatar-circle img,
 .tr-avatar-circle img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: 100% !important;
+  max-height: 100% !important;
+  object-fit: cover !important;
+  object-position: center !important;
   display: block;
 }
 .tr-avatar-circle.is-bot {
@@ -518,6 +526,13 @@ body {
 .src-predicted { background: rgba(14, 165, 233, 0.22); color: #7dd3fc; }
 .src-sbl-auto { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; }
 .src-sbl-occ { background: rgba(239, 68, 68, 0.28); color: #fca5a5; }
+.signal-code-badge.is-blinking {
+  animation: sigBadgeBlink 1s infinite ease-in-out;
+}
+@keyframes sigBadgeBlink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0.62; }
+}
 
 .tr-wrap-dot {
   width: 11px;

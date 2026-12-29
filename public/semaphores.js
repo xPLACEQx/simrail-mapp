@@ -11,15 +11,15 @@
    * Wyznacza obraz sygnałowy PKP Ie-1 na podstawie limitu prędkości z API SimRail
    * oraz opcjonalnej wskazówki o następnym semaforze.
    */
-  function resolveAspect(speedLimit, nextSpeedHint, isSbl) {
-    // Brak danych
+  function resolveAspect(speedLimit, nextSpeedHint, isSbl, nextAspectHint) {
+    // Brak aktualnego odczytu live
     if (speedLimit === null || speedLimit === undefined) {
       return {
         code: '—',
-        speedText: 'Brak danych',
+        speedText: 'Brak live',
         badgeClass: 'sig-unknown',
-        title: 'Stan nieznany',
-        description: 'Brak aktualnego odczytu stanu z API. Gdy pociąg minie lub zbliży się do tego semafora, obraz zaktualizuje się automatycznie.',
+        title: 'Brak aktualnego odczytu światła',
+        description: 'Semafor jest znany z przebiegu szlaku, ale żaden pociąg nie melduje teraz jego aktualnego wskazania w API SimRail.',
         lamps: { green: 'off', amberTop: 'off', red: 'off', amberBottom: 'off', white: 'off' },
         strip: 'none',
         speedPlate: null,
@@ -60,27 +60,34 @@
       if (nextSpeedHint === 40 || nextSpeedHint === 60) {
         return {
           code: 'S4',
-          speedText: `Vmax → ${nextSpeedHint}`,
+          speedText: `Vmax → ${nextSpeedHint} (mig.)`,
           badgeClass: 'sig-amber',
-          title: `Jazda z Vmax, następny ≤ ${nextSpeedHint} km/h`,
-          description: 'Przy tym semaforze największa dozwolona prędkość; na następnym ograniczenie do 40 lub 60 km/h.',
+          title: `Jazda z Vmax — pomarańczowe migające (następny ≤ ${nextSpeedHint} km/h)`,
+          description: 'Przy tym semaforze największa dozwolona prędkość; na następnym ograniczenie do 40 lub 60 km/h (światło pomarańczowe migające).',
           lamps: { green: 'off', amberTop: 'blink', red: 'off', amberBottom: 'off', white: 'off' },
           strip: 'none',
           speedPlate: null,
           isStop: false,
+          isBlinking: true,
         };
       }
-      if (nextSpeedHint === 100) {
+      if (nextSpeedHint === 100 || nextAspectHint === 'S5') {
+        const isFourAspectSbl = nextAspectHint === 'S5' && nextSpeedHint !== 100;
         return {
           code: 'S3',
-          speedText: 'Vmax → 100',
+          speedText: isFourAspectSbl ? 'Vmax → S5 (mig.)' : 'Vmax → 100 (mig.)',
           badgeClass: 'sig-green',
-          title: 'Jazda z Vmax, następny ≤ 100 km/h',
-          description: 'Przy tym semaforze największa dozwolona prędkość; na następnym ograniczenie do 100 km/h (lub 2 odstępy SBL wolne).',
+          title: isFourAspectSbl
+            ? 'Jazda z Vmax — zielone migające (4-stawna SBL)'
+            : 'Jazda z Vmax — zielone migające (następny ≤ 100 km/h)',
+          description: isFourAspectSbl
+            ? 'SBL czterostawna: dwa odstępy do sygnału „Stój” — następny semafor wskazuje S5 (pomarańczowe ciągłe). Światło zielone migające.'
+            : 'Przy tym semaforze największa dozwolona prędkość; na następnym ograniczenie do 100 km/h. Światło zielone migające.',
           lamps: { green: 'blink', amberTop: 'off', red: 'off', amberBottom: 'off', white: 'off' },
           strip: 'none',
           speedPlate: null,
           isStop: false,
+          isBlinking: true,
         };
       }
       return {
@@ -365,10 +372,8 @@
 
     return `
       <g class="sig-lamp-unit">
-        <!-- Obudowa i osłona (daszek) -->
         <circle cx="${cx}" cy="${cy}" r="${r + 3.2}" fill="#05070b" stroke="#2f3744" stroke-width="1"/>
         <path d="M ${cx - r - 2} ${cy - 1} A ${r + 2.2} ${r + 2.2} 0 0 1 ${cx + r + 2} ${cy - 1} L ${cx + r + 1.5} ${cy - r - 3.5} A ${r + 2} ${r * 0.65} 0 0 0 ${cx - r - 1.5} ${cy - r - 3.5} Z" fill="#171c24" stroke="#080a0e" stroke-width="0.6"/>
-        <!-- Zgaszona soczewka Fresnela -->
         <circle cx="${cx}" cy="${cy}" r="${r}" fill="${c.off}"/>
         <circle cx="${cx}" cy="${cy}" r="${r * 0.72}" fill="none" stroke="rgba(255,255,255,0.06)" stroke-width="0.6"/>
         <circle cx="${cx - r * 0.28}" cy="${cy - r * 0.28}" r="${r * 0.22}" fill="rgba(255,255,255,0.09)"/>
@@ -394,10 +399,18 @@
     `;
   }
 
+  function escapeSvg(str) {
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
   /**
-   * Generuje realistyczną ilustrację SVG semafora PKP Ie-1 (wygląda jak nocne/zmierzchowe zdjęcie!)
-   * @param {object} aspect - wynik resolveAspect(...)
-   * @param {object} opts - { label, isSbl, large }
+   * Generuje realistyczną ilustrację SVG semafora PKP Ie-1:
+   * - SBL: autentyczny 3-komorowy semafor (Z, P, C) na BIAŁYM maszcie, bez komór dolnych i bez pasów!
+   * - STAC: autentyczny 5-komorowy semafor (Z, P1, C, P2, B) na BIAŁO-CZERWONYM maszcie z pasami świetlnymi!
    */
   function renderSemaphoreSVG(aspect, opts = {}) {
     const uid = nextUid('sem');
@@ -407,25 +420,79 @@
     const strip = aspect.strip || 'none';
     const lamps = aspect.lamps || {};
 
-    // Kolory masztu (stacyjny: biało-czerwone pasy; SBL: biały)
-    const mastStripes = isSbl
-      ? `<rect x="65" y="138" width="10" height="84" fill="#d8dee9"/>
-         <rect x="65" y="138" width="3.5" height="84" fill="#f1f5f9" opacity="0.65"/>
-         <rect x="72" y="138" width="3" height="84" fill="#64748b" opacity="0.5"/>`
-      : `<rect x="65" y="138" width="10" height="17" fill="#d92626"/>
-         <rect x="65" y="155" width="10" height="17" fill="#edf2f7"/>
-         <rect x="65" y="172" width="10" height="17" fill="#d92626"/>
-         <rect x="65" y="189" width="10" height="17" fill="#edf2f7"/>
-         <rect x="65" y="206" width="10" height="16" fill="#d92626"/>
-         <rect x="65" y="138" width="3.2" height="84" fill="#ffffff" opacity="0.28"/>
-         <rect x="72" y="138" width="3" height="84" fill="#000000" opacity="0.25"/>`;
+    // Geometria głowicy i masztu zależna od typu (SBL 3-komorowy vs STAC 5-komorowy)
+    const mastTop = isSbl ? 120 : 138;
+    const plateY = isSbl ? 140 : 171;
 
-    // Pasy świetlne pod głowicą (zielony = 100 km/h, pomarańczowy = 60 km/h)
+    const mastMarkup = isSbl
+      ? `<rect x="65" y="${mastTop}" width="10" height="${213 - mastTop}" fill="#e2e8f0"/>
+         <rect x="65" y="${mastTop}" width="3.5" height="${213 - mastTop}" fill="#f8fafc" opacity="0.75"/>
+         <rect x="72" y="${mastTop}" width="3" height="${213 - mastTop}" fill="#64748b" opacity="0.55"/>`
+      : `<rect x="65" y="${mastTop}" width="10" height="15" fill="#d92626"/>
+         <rect x="65" y="${mastTop + 15}" width="10" height="15" fill="#edf2f7"/>
+         <rect x="65" y="${mastTop + 30}" width="10" height="15" fill="#d92626"/>
+         <rect x="65" y="${mastTop + 45}" width="10" height="15" fill="#edf2f7"/>
+         <rect x="65" y="${mastTop + 60}" width="10" height="15" fill="#d92626"/>
+         <rect x="65" y="${mastTop}" width="3.2" height="${213 - mastTop}" fill="#ffffff" opacity="0.28"/>
+         <rect x="72" y="${mastTop}" width="3" height="${213 - mastTop}" fill="#000000" opacity="0.25"/>`;
+
+    const headAndLamps = isSbl
+      ? `
+        <!-- 3-komorowa głowica SBL PKP Ie-1 (Z, P, C) — biały maszt, bez pasa świetlnego -->
+        <rect x="47" y="34" width="46" height="84" rx="19" fill="#0a0e14" stroke="#e2e8f0" stroke-width="2.6"/>
+        <rect x="51" y="38" width="38" height="76" rx="15" fill="url(#${uid}-head)" stroke="#334155" stroke-width="0.8"/>
+        <circle cx="54" cy="49" r="0.9" fill="#64748b"/>
+        <circle cx="86" cy="49" r="0.9" fill="#64748b"/>
+        <circle cx="54" cy="103" r="0.9" fill="#64748b"/>
+        <circle cx="86" cy="103" r="0.9" fill="#64748b"/>
+        ${renderLamp(70, 54, 7.6, 'green', lamps.green || 'off', uid)}
+        ${renderLamp(70, 76, 7.6, 'amber', lamps.amberTop || 'off', uid)}
+        ${renderLamp(70, 98, 7.6, 'red', lamps.red || 'off', uid)}
+      `
+      : `
+        <!-- 5-komorowa głowica stacyjna PKP Ie-1 (Z, P1, C, P2, B) -->
+        <rect x="46" y="13" width="48" height="118" rx="18" fill="#0a0e14" stroke="#e2e8f0" stroke-width="2.6"/>
+        <rect x="50" y="17" width="40" height="110" rx="14" fill="url(#${uid}-head)" stroke="#334155" stroke-width="0.8"/>
+        <circle cx="53" cy="28" r="0.9" fill="#64748b"/>
+        <circle cx="87" cy="28" r="0.9" fill="#64748b"/>
+        <circle cx="53" cy="116" r="0.9" fill="#64748b"/>
+        <circle cx="87" cy="116" r="0.9" fill="#64748b"/>
+        ${renderLamp(70, 31, 6.9, 'green', lamps.green || 'off', uid)}
+        ${renderLamp(70, 51, 6.9, 'amber', lamps.amberTop || 'off', uid)}
+        ${renderLamp(70, 71, 6.9, 'red', lamps.red || 'off', uid)}
+        ${renderLamp(70, 91, 6.9, 'amber', lamps.amberBottom || 'off', uid)}
+        ${renderLamp(70, 111, 6.2, 'white', lamps.white || 'off', uid)}
+      `;
+
     const greenStripActive = strip === 'green';
     const orangeStripActive = strip === 'orange';
 
-    const showStripBox = !isSbl;
-    const plateY = showStripBox ? 171 : 138;
+    const stripBoxes = isSbl
+      ? ''
+      : `
+        <g>
+          <!-- Pas zielony (100 km/h) -->
+          <rect x="49" y="136" width="42" height="13" rx="2.5" fill="#0b0f16" stroke="#3c4657" stroke-width="1"/>
+          <rect x="54" y="140.2" width="32" height="4.6" rx="1.8" fill="#102519"/>
+          ${
+            greenStripActive
+              ? `<rect x="52" y="138" width="36" height="9" rx="3" fill="#22f57c" opacity="0.4" filter="url(#${uid}-halo-sm)"/>
+                 <rect x="54" y="140.2" width="32" height="4.6" rx="1.8" fill="#22f57c"/>
+                 <rect x="56" y="141.3" width="28" height="2.2" rx="1" fill="#e9fff3"/>`
+              : ''
+          }
+          <!-- Pas pomarańczowy (60 km/h) -->
+          <rect x="49" y="152" width="42" height="13" rx="2.5" fill="#0b0f16" stroke="#3c4657" stroke-width="1"/>
+          <rect x="54" y="156.2" width="32" height="4.6" rx="1.8" fill="#261a0a"/>
+          ${
+            orangeStripActive
+              ? `<rect x="52" y="154" width="36" height="9" rx="3" fill="#ffb01f" opacity="0.42" filter="url(#${uid}-halo-sm)"/>
+                 <rect x="54" y="156.2" width="32" height="4.6" rx="1.8" fill="#ffb01f"/>
+                 <rect x="56" y="157.3" width="28" height="2.2" rx="1" fill="#fff8db"/>`
+              : ''
+          }
+        </g>
+      `;
 
     return `
       <svg class="pkp-semaphore-svg ${opts.large ? 'is-large' : ''}" viewBox="0 0 140 222" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Semafor ${aspect.code} ${displayLabel}">
@@ -451,71 +518,24 @@
 
         <!-- Tło imitujące nocne/zmierzchowe zdjęcie przy torze -->
         <rect x="0" y="0" width="140" height="222" rx="8" fill="url(#${uid}-sky)"/>
-        <!-- Sieć trakcyjna / linia horyzontu -->
         <line x1="0" y1="194" x2="140" y2="194" stroke="#0c121a" stroke-width="2"/>
         <line x1="0" y1="68" x2="140" y2="54" stroke="#2c3e56" stroke-width="0.6" opacity="0.45"/>
         <line x1="0" y1="80" x2="140" y2="71" stroke="#2c3e56" stroke-width="0.5" opacity="0.35"/>
-        <!-- Szyna i podsypka -->
         <rect x="0" y="196" width="140" height="26" fill="#0d1117"/>
         <line x1="0" y1="201" x2="140" y2="201" stroke="#273244" stroke-width="1.4"/>
         <line x1="0" y1="210" x2="140" y2="210" stroke="#1e2736" stroke-width="0.9"/>
-        <!-- Słabe gwiazdy / odblask tła -->
         <circle cx="20" cy="24" r="0.9" fill="#cbd5e1" opacity="0.35"/>
         <circle cx="116" cy="36" r="0.8" fill="#cbd5e1" opacity="0.28"/>
         <circle cx="104" cy="18" r="0.7" fill="#cbd5e1" opacity="0.22"/>
         <circle cx="31" cy="52" r="0.6" fill="#cbd5e1" opacity="0.25"/>
 
         <!-- Tylny wspornik i maszt -->
-        <rect x="64" y="12" width="12" height="130" fill="#18202c"/>
-        ${mastStripes}
-        <!-- Podstawa / fundament -->
+        <rect x="64" y="${isSbl ? 36 : 12}" width="12" height="${213 - (isSbl ? 36 : 12)}" fill="#18202c"/>
+        ${mastMarkup}
         <rect x="56" y="213" width="28" height="9" rx="2" fill="#2c3440" stroke="#10151d" stroke-width="0.8"/>
 
-        <!-- Głowica semafora z czarno-białym ekranem kontrastowym -->
-        <rect x="46" y="13" width="48" height="118" rx="18" fill="#0a0e14" stroke="#e2e8f0" stroke-width="2.6"/>
-        <rect x="50" y="17" width="40" height="110" rx="14" fill="url(#${uid}-head)" stroke="#334155" stroke-width="0.8"/>
-        <!-- Nity montażowe -->
-        <circle cx="53" cy="28" r="0.9" fill="#64748b"/>
-        <circle cx="87" cy="28" r="0.9" fill="#64748b"/>
-        <circle cx="53" cy="116" r="0.9" fill="#64748b"/>
-        <circle cx="87" cy="116" r="0.9" fill="#64748b"/>
-
-        <!-- 5 komór świetlnych PKP Ie-1 (Z, P1, C, P2, B) -->
-        ${renderLamp(70, 31, 6.9, 'green', lamps.green || 'off', uid)}
-        ${renderLamp(70, 51, 6.9, 'amber', lamps.amberTop || 'off', uid)}
-        ${renderLamp(70, 71, 6.9, 'red', lamps.red || 'off', uid)}
-        ${renderLamp(70, 91, 6.9, 'amber', lamps.amberBottom || 'off', uid)}
-        ${renderLamp(70, 111, 6.2, 'white', lamps.white || 'off', uid)}
-
-        <!-- Obudowy pasów świetlnych (zielony 100 km/h, pomarańczowy 60 km/h) -->
-        ${
-          showStripBox
-            ? `
-          <g>
-            <!-- Pas zielony (100 km/h) -->
-            <rect x="49" y="136" width="42" height="13" rx="2.5" fill="#0b0f16" stroke="#3c4657" stroke-width="1"/>
-            <rect x="54" y="140.2" width="32" height="4.6" rx="1.8" fill="#102519"/>
-            ${
-              greenStripActive
-                ? `<rect x="52" y="138" width="36" height="9" rx="3" fill="#22f57c" opacity="0.4" filter="url(#${uid}-halo-sm)"/>
-                   <rect x="54" y="140.2" width="32" height="4.6" rx="1.8" fill="#22f57c"/>
-                   <rect x="56" y="141.3" width="28" height="2.2" rx="1" fill="#e9fff3"/>`
-                : ''
-            }
-            <!-- Pas pomarańczowy (60 km/h) -->
-            <rect x="49" y="152" width="42" height="13" rx="2.5" fill="#0b0f16" stroke="#3c4657" stroke-width="1"/>
-            <rect x="54" y="156.2" width="32" height="4.6" rx="1.8" fill="#261a0a"/>
-            ${
-              orangeStripActive
-                ? `<rect x="52" y="154" width="36" height="9" rx="3" fill="#ffb01f" opacity="0.42" filter="url(#${uid}-halo-sm)"/>
-                   <rect x="54" y="156.2" width="32" height="4.6" rx="1.8" fill="#ffb01f"/>
-                   <rect x="56" y="157.3" width="28" height="2.2" rx="1" fill="#fff8db"/>`
-                : ''
-            }
-          </g>
-        `
-            : ''
-        }
+        ${headAndLamps}
+        ${stripBoxes}
 
         <!-- Wskaźnik prędkości (np. 130 km/h / W21) jeśli API zwraca nietypową prędkość -->
         ${
@@ -530,7 +550,7 @@
             : ''
         }
 
-        <!-- Tabliczka z nazwą semafora (np. DZ O, WGr Z, 31) -->
+        <!-- Tabliczka z nazwą semafora -->
         ${
           displayLabel
             ? `
@@ -542,19 +562,11 @@
             : ''
         }
 
-        <!-- Oznaczenie typu masztu w rogu -->
+        <!-- Typ masztu -->
         <rect x="6" y="6" width="${isSbl ? 28 : 34}" height="13" rx="3" fill="rgba(15,23,42,0.75)" stroke="rgba(148,163,184,0.35)" stroke-width="0.6"/>
         <text x="${isSbl ? 20 : 23}" y="15.2" text-anchor="middle" fill="#cbd5e1" font-family="JetBrains Mono, monospace" font-size="6.8" font-weight="700">${isSbl ? 'SBL' : 'STAC'}</text>
       </svg>
     `;
-  }
-
-  function escapeSvg(str) {
-    return String(str)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
   }
 
   window.PKPSignals = {

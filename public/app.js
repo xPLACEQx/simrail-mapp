@@ -645,7 +645,7 @@
       ? `${t.signalDisplay}: ${formatDist(t.signalDistance)}${t.waitRedSec >= 5 ? ` (S1 ${formatSec(t.waitRedSec)})` : t.timeToSigSec ? ` (~${formatSec(t.timeToSigSec)})` : ''}`
       : 'Brak danych';
 
-    const asp0 = PKPSignals.resolveAspect(t.nextSignals?.[0]?.speedLimit ?? null, t.nextSignals?.[0]?.nextSpeedHint ?? null, t.nextSignals?.[0]?.isSbl);
+    const asp0 = PKPSignals.resolveAspect(t.nextSignals?.[0]?.speedLimit ?? null, t.nextSignals?.[0]?.nextSpeedHint ?? null, t.nextSignals?.[0]?.isSbl, t.nextSignals?.[0]?.nextAspectHint ?? null);
     $('dcSigAspect').textContent = `${asp0.code} (${asp0.speedText})`;
 
     // Maszynista ze zdjęciem i nickiem Steam
@@ -696,7 +696,7 @@
     for (let i = 0; i < 3; i++) {
       const slot = i + 1;
       const sig = sigs[i] || { display: 'Brak danych', source: 'none', speedLimit: null, distanceMeters: null, cumulativeMeters: null, isSbl: false, nextSpeedHint: null, ageSec: null };
-      const asp = PKPSignals.resolveAspect(sig.speedLimit, sig.nextSpeedHint, sig.isSbl);
+      const asp = PKPSignals.resolveAspect(sig.speedLimit, sig.nextSpeedHint, sig.isSbl, sig.nextAspectHint);
       const src = sourceLabel(sig.source, sig.ageSec, sig.ambiguous, sig.occupiedBy);
       $(`sc-${slot}`).classList.toggle('is-stop', asp.isStop);
       const srcEl = $(`scSrc-${slot}`);
@@ -712,7 +712,7 @@
 
       $(`scName-${slot}`).textContent = sig.display || 'Brak danych';
       const codeEl = $(`scCode-${slot}`);
-      codeEl.className = `signal-code-badge ${asp.badgeClass}`;
+      codeEl.className = `signal-code-badge ${asp.badgeClass}${asp.isBlinking ? ' is-blinking' : ''}`;
       codeEl.textContent = `${asp.code} • ${asp.speedText}`;
       const lastSpdText =
         sig.lastKnownSpeed === 0
@@ -935,7 +935,7 @@
     const t = state.trainsByNo.get(state.selectedTrainNo);
     if (!t || !t.nextSignals?.[slotIdx]) return;
     const sig = t.nextSignals[slotIdx];
-    const asp = PKPSignals.resolveAspect(sig.speedLimit, sig.nextSpeedHint, sig.isSbl);
+    const asp = PKPSignals.resolveAspect(sig.speedLimit, sig.nextSpeedHint, sig.isSbl, sig.nextAspectHint);
     const src = sourceLabel(sig.source, sig.ageSec, sig.ambiguous, sig.occupiedBy);
     $('signalModalTitle').textContent = `Semafor #${sig.slot}: ${sig.display} (${asp.code})`;
     $('signalModalBody').innerHTML = `
