@@ -90,12 +90,28 @@
           isBlinking: true,
         };
       }
+      // Jeśli następny semafor (#2) ma nieznany stan (np. stacyjny STAC bez live odczytu),
+      // API SimRail zwraca 32767 (Vmax) dla WSZYSTKICH: S2, S3, S4 oraz S5! Nie udajemy pewnego S2!
+      if (nextSpeedHint === null || nextSpeedHint === undefined) {
+        return {
+          code: 'S2–S5',
+          speedText: 'Vmax (niepewne)',
+          badgeClass: 'sig-custom',
+          title: 'Vmax — możliwe S2, S3, S4 lub S5',
+          description: 'API SimRail zwraca wyłącznie kod 32767 (Vmax) dla S2, S3, S4 i S5. Bez stanu kolejnego semafora (np. STAC sterowanego przez dyżurnego) nie da się ustalić z API, czy świeci zielone, czy pomarańczowe.',
+          lamps: { green: 'on', amberTop: 'off', red: 'off', amberBottom: 'off', white: 'off' },
+          strip: 'none',
+          speedPlate: null,
+          isStop: false,
+          isAmbiguousVmax: true,
+        };
+      }
       return {
         code: 'S2',
         speedText: 'Vmax',
         badgeClass: 'sig-green',
         title: 'Jazda z największą dozwoloną prędkością',
-        description: 'Droga wolna — jazda z prędkością rozkładową (szlakową) bez ograniczenia sygnałowego.',
+        description: 'Droga wolna — co najmniej 3 wolne odstępy blokowe bez ograniczenia sygnałowego.',
         lamps: { green: 'on', amberTop: 'off', red: 'off', amberBottom: 'off', white: 'off' },
         strip: 'none',
         speedPlate: null,
@@ -312,7 +328,7 @@
 
   const REFERENCE_ASPECTS = [
     { ...resolveAspect(0, null, false), key: 'S1', category: 'Zatrzymanie' },
-    { ...resolveAspect('Vmax', null, false), key: 'S2', category: 'Bez ograniczeń' },
+    { ...resolveAspect('Vmax', 'Vmax', false), key: 'S2', category: 'Bez ograniczeń' },
     { ...resolveAspect('Vmax', 100, false), key: 'S3', category: 'Bez ograniczeń' },
     { ...resolveAspect('Vmax', 40, false), key: 'S4', category: 'Bez ograniczeń' },
     { ...resolveAspect('Vmax', 0, false), key: 'S5', category: 'Bez ograniczeń' },
@@ -559,6 +575,14 @@
             <text x="70" y="${plateY + 11.4}" text-anchor="middle" fill="#0f172a" font-family="JetBrains Mono, monospace" font-size="${displayLabel.length > 7 ? '8.1' : '9.5'}" font-weight="800">${escapeSvg(displayLabel)}</text>
           </g>
         `
+            : ''
+        }
+
+        <!-- Oznaczenie S2–S5 (niepewny kolor przy 32767 z API) -->
+        ${
+          aspect.isAmbiguousVmax
+            ? `<rect x="94" y="6" width="40" height="13" rx="3" fill="rgba(245,158,11,0.22)" stroke="rgba(245,158,11,0.65)" stroke-width="0.7"/>
+               <text x="114" y="15.2" text-anchor="middle" fill="#fde047" font-family="JetBrains Mono, monospace" font-size="6.4" font-weight="700">S2–S5</text>`
             : ''
         }
 
