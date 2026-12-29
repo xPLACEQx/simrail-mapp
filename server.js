@@ -278,7 +278,7 @@ function parseSignalRaw(raw) {
   const code = (atIdx >= 0 ? trimmed.slice(0, atIdx) : trimmed).trim();
   if (!code) return null;
   const coordsPart = atIdx >= 0 ? trimmed.slice(atIdx + 1) : '';
-  const isSbl = /^L\d+_\d+[A-Za-z]?$/i.test(code) || /^\d+_\d+[A-Za-z]?$/.test(code);
+  const isSbl = /^L\d+_\d+[A-Za-z]{0,3}$/i.test(code) || /^\d+_\d+[A-Za-z]{0,3}$/.test(code);
   const parts = code.split('_');
   let line = null;
   let prefix = null;
@@ -733,6 +733,8 @@ function inferNextSblSignal(currentId, prevId, visited, trainLat, trainLon, trai
   return bestNode ? { node: bestNode, estDist: Math.round(bestGap * 100) } : null;
 }
 
+const FOUR_ASPECT_SBL_LINES = new Set(['L1', 'L2', 'L4', 'L7', 'L8']);
+
 function resolveNextSignals(sig0, dist0, spd0, liveSignalStates, nowMs, prevSignalId, routeCtx) {
   const result = [];
 
@@ -765,14 +767,14 @@ function resolveNextSignals(sig0, dist0, spd0, liveSignalStates, nowMs, prevSign
     occupiedBy: null,
   });
 
-  // Budujemy łańcuch 4 semaforów (#2, #3 oraz pomocniczy #4 do propagacji zajętości bloków SBL: S1 -> S5 -> S2!)
+  // Budujemy łańcuch 5 semaforów (#2, #3 oraz pomocnicze #4 i #5 do propagacji 4-stawnej SBL: S1 -> S5 -> S3[mig.] -> S2!)
   let currentId = sig0.id;
   let prevId = prevSignalId && prevSignalId !== sig0.id ? prevSignalId : null;
   let cumDist = Number.isFinite(dist0) ? dist0 : 0;
   const visited = new Set([sig0.id]);
   if (prevId) visited.add(prevId);
 
-  for (let slot = 2; slot <= 4; slot++) {
+  for (let slot = 2; slot <= 5; slot++) {
     const node = currentId ? signalGraph.nodes[currentId] : null;
     let nextNode = null;
     let edgeAvgDist = null;
@@ -936,10 +938,14 @@ function resolveNextSignals(sig0, dist0, spd0, liveSignalStates, nowMs, prevSign
     //    uczciwie zostawiamy speedLimit = null (sterowany przez dyżurnego — nie zgadujemy!).
   }
 
-  // Przejście 2 (od końca do początku: #4 → #3 → #2 → #1): propagacja ostrzeżenia S1 → S5 → S2!
-  // Jeśli pociąg X jedzie przed #3 (zajmuje odstęp za #2), #2 ma S1, a #1 automatycznie przełącza się na S5 (pomarańczowe)!
-  for (let i = result.length - 2; i >= 0; i--) {
-    const next = result[i + 1];
+  // Przejście 2 (od końca do początku: #5 → #4 → #3 → #2 → #1):
+  // Propagacja 4-stawnej SBL PKP Ie-1: S1 (czerwone) → S5 (pomarańczowe) → S3 (zielone migające!) → S2 (zielone ciągłe)!
+  for (let i = result.length - 1; i >= 0; i--) {
+    const cur = result[i];
+    const next = i < result.length - 1 ? result[i + 1] : null;
+    cur.nextAspectHint = null;
+    cur.nextSpeedHint = null;
+
     if (
       next &&
       next.id &&
@@ -947,9 +953,32 @@ function resolveNextSignals(sig0, dist0, spd0, liveSignalStates, nowMs, prevSign
       (next.isSbl || !next.ambiguous) &&
       (next.source === 'sbl-occ' || next.source === 'live-other' || next.source === 'sbl-auto' || next.source === 'predicted')
     ) {
-      result[i].nextSpeedHint = next.speedLimit;
+      cur.nextSpeedHint = next.speedLimit;
+      const lineKey = String(cur.line || next.line || '').toUpperCase();
+      const shortBlock = Number.isFinite(next.distanceMeters) && next.distanceMeters > 0 && next.distanceMeters <= 1450;
+      const useFourAspect = (cur.isSbl || next.isSbl) && (FOUR_ASPECT_SBL_LINES.has(lineKey) || shortBlock);
+
+      if (next.aspectCode === 'S5' && useFourAspect) {
+        cur.nextAspectHint = 'S5';
+      } else if (next.speedLimit === 0) {
+        cur.nextAspectHint = 'S1';
+      }
+    }
+
+    // Ustal kod obrazu dla propagacji do poprzedniego semafora
+    if (cur.speedLimit === 0) {
+      cur.aspectCode = 'S1';
+    } else if (cur.speedLimit === 'Vmax') {
+      if (cur.nextSpeedHint === 0) cur.aspectCode = 'S5';
+      else if (cur.nextSpeedHint === 40 || cur.nextSpeedHint === 60) cur.aspectCode = 'S4';
+      else if (cur.nextSpeedHint === 100 || cur.nextAspectHint === 'S5') cur.aspectCode = 'S3';
+      else cur.aspectCode = 'S2';
+    } else if (cur.speedLimit === 100) {
+      cur.aspectCode = cur.nextSpeedHint === 0 ? 'S9' : cur.nextSpeedHint === 40 || cur.nextSpeedHint === 60 ? 'S8' : cur.nextSpeedHint === 100 ? 'S7' : 'S6';
+    } else if (cur.speedLimit === 60 || cur.speedLimit === 40) {
+      cur.aspectCode = cur.nextSpeedHint === 0 ? 'S13' : cur.nextSpeedHint === 40 || cur.nextSpeedHint === 60 ? 'S12' : cur.nextSpeedHint === 100 ? 'S11' : 'S10';
     } else {
-      result[i].nextSpeedHint = null;
+      cur.aspectCode = null;
     }
   }
 
