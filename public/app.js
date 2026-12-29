@@ -33,7 +33,21 @@
     routeLine: null,
     approachCircle: null,
     timetableMetaCache: new Map(), // trainNo -> { locoType, trainLength, trainWeight, routePath, points }
+    pendingAutoFit: false,
   };
+
+  function fitCurrentServerStations() {
+    const pts = (state.data?.stations || [])
+      .filter((s) => Number.isFinite(s.lat) && Number.isFinite(s.lon))
+      .map((s) => [s.lat, s.lon]);
+    if (pts.length >= 2) {
+      map.fitBounds(pts, { padding: [70, 70], maxZoom: 10 });
+    } else if (pts.length === 1) {
+      map.setView(pts[0], 10);
+    } else {
+      map.setView([51.05, 19.75], 8);
+    }
+  }
 
   const $ = (id) => document.getElementById(id);
 
@@ -71,10 +85,15 @@
       case 'live': return { text: 'LIVE', cls: 'src-live', desc: 'Bezpośrednio z API SimRail.' };
       case 'live-other': return { text: 'LIVE*', cls: 'src-live-other', desc: `Odczyt na żywo od innego składu (${ageSec ?? 0} s temu).` };
       case 'recent': return { text: `~${ageSec ?? 0}s`, cls: 'src-recent', desc: `Zapamiętany stan z grafu (${ageSec ?? 0} s temu).` };
-      case 'learned': return { text: 'GRAF', cls: 'src-learned', desc: 'Semafor poznany z przejazdów na serwerze; brak świeżego stanu.' };
-      default: return { text: 'BRAK', cls: 'src-unknown', desc: 'Odcinek jeszcze nieprzejechany od uruchomienia serwera.' };
+      case 'predicted': return { text: 'PROG', cls: 'src-predicted', desc: 'Kolejny semafor wyznaczony z numeracji SBL tej linii (oczekuje na live odczyt).' };
+      case 'learned': return { text: 'GRAF', cls: 'src-learned', desc: 'Semafor poznany z przejazdów na serwerze; brak świeżego stanu z ostatnich 3 min.' };
+      default: return { text: 'BRAK', cls: 'src-unknown', desc: 'Brak danych z API lub niepoznany odcinek.' };
     }
   }
+
+  const TRAIN_BOT_SVG = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="14" height="14" rx="3"/><path d="M5 11h14M8 21l2-4M16 21l-2-4"/></svg>`;
+  const STATION_BOT_SVG = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#cbd5e1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18M5 21V7l7-4 7 4v14M9 21v-5h6v5"/></svg>`;
+  const PLAYER_USER_SVG = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#7dd3fc" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.8-3.8 14.2-3.8 16 0"/></svg>`;
 
   function haversineMeters(lat1, lon1, lat2, lon2) {
     const R = 6371000;
@@ -181,6 +200,13 @@
   function buildTrainIcon(t) {
     const isSel = t.trainNo === state.selectedTrainNo;
     const isRed = t.signalSpeed === 0;
+    const sigRing = isRed
+      ? 'sig-ring-red'
+      : t.signalSpeed === 40 || t.signalSpeed === 60
+        ? 'sig-ring-amber'
+        : t.signalSpeed === 100
+          ? 'sig-ring-100'
+          : '';
     const zoom = map.getZoom();
 
     if (!state.showLabels || (zoom < 7 && !isSel)) {
@@ -192,10 +218,25 @@
       });
     }
 
+    let avatarInner = TRAIN_BOT_SVG;
+    let circleCls = 'is-bot';
+    if (t.isPlayer) {
+      if (t.driverAvatar) {
+        circleCls = 'is-steam';
+        avatarInner = `<img src="${esc(t.driverAvatar)}" alt="" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display='grid'" /><span style="display:none;place-items:center;">${PLAYER_USER_SVG}</span>`;
+      } else if (t.xboxId && !t.steamId) {
+        circleCls = 'is-xbox';
+        avatarInner = `<span class="avatar-fallback-txt" style="color:#86efac;">XB</span>`;
+      } else {
+        circleCls = 'is-steam';
+        avatarInner = PLAYER_USER_SVG;
+      }
+    }
+
     const html = `
-      <div class="tr-wrap ${t.isPlayer ? 'is-player' : ''} ${isRed ? 'is-at-red' : ''} ${isSel ? 'is-selected' : ''}">
+      <div class="tr-wrap ${t.isPlayer ? 'is-player' : ''} ${sigRing} ${isSel ? 'is-selected' : ''}">
         <div class="tr-tag" style="background:${t.categoryColor};">${esc(t.trainNo)}</div>
-        <div class="tr-puck"></div>
+        <div class="tr-avatar-circle ${circleCls}">${avatarInner}</div>
       </div>
     `;
     return L.divIcon({ className: '', html, iconSize: [0, 0], iconAnchor: [0, 0] });
@@ -226,9 +267,11 @@
         continue;
       }
 
-      const key = `${t.trainNo === state.selectedTrainNo}|${t.signalSpeed === 0}|${t.isPlayer}|${state.showLabels}|${zoom < 7}`;
+      const sigCls = t.signalSpeed === 0 ? 'r' : t.signalSpeed === 40 || t.signalSpeed === 60 ? 'a' : t.signalSpeed === 100 ? 'g' : 'n';
+      const key = `${t.trainNo === state.selectedTrainNo}|${sigCls}|${t.isPlayer}|${t.driverAvatar || ''}|${state.showLabels}|${zoom < 7}`;
       const d = formatDelay(t.delayMin);
-      const tipText = `${t.category} ${t.trainNo} • ${Math.round(t.velocity)} km/h • ${d.text}${t.signalDisplay ? ` • ${t.signalDisplay}` : ''}`;
+      const who = t.isPlayer ? (t.driverName ? ` • ${t.driverName}` : ' • Gracz') : '';
+      const tipText = `${t.category} ${t.trainNo}${who} • ${Math.round(t.velocity)} km/h • ${d.text}${t.signalDisplay ? ` • ${t.signalDisplay}` : ''}`;
 
       if (!entry) {
         const marker = L.marker([t.lat, t.lon], {
@@ -307,12 +350,28 @@
       if (!Number.isFinite(s.lat) || !Number.isFinite(s.lon)) continue;
       seen.add(s.id);
       const isMy = s.id === state.myStationId;
-      const showPill = zoom >= 10 || isMy || (zoom >= 9 && s.dispatched);
-      const key = `${s.dispatched}|${isMy}|${showPill}`;
+      const showPill = zoom >= 10 || isMy || (zoom >= 8 && s.dispatched);
+      const showSquareAvatar = s.dispatched && (zoom >= 8 || isMy);
+      const key = `${s.dispatched}|${isMy}|${showPill}|${showSquareAvatar}|${s.dispatcherAvatar || ''}`;
 
-      const html = showPill
-        ? `<div class="st-pill ${s.dispatched ? 'is-dispatched' : ''} ${isMy ? 'is-my-post' : ''}"><span class="st-sq"></span>${esc(s.name)}</div>`
-        : `<div class="st-dot-only ${s.dispatched ? 'is-dispatched' : ''} ${isMy ? 'is-my-post' : ''}" title="${esc(s.name)}"></div>`;
+      let html = '';
+      if (showSquareAvatar) {
+        const avInner = s.dispatcherAvatar
+          ? `<img src="${esc(s.dispatcherAvatar)}" alt="" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display='grid'" /><span style="display:none;place-items:center;">${PLAYER_USER_SVG}</span>`
+          : s.dispatcherXboxId && !s.dispatcherSteamId
+            ? `<span class="avatar-fallback-txt" style="color:#86efac;">XB</span>`
+            : PLAYER_USER_SVG;
+        html = `
+          <div class="st-badge is-dispatched ${isMy ? 'is-my-post' : ''}" title="${esc(s.name)}${s.dispatcherName ? ` — Dyżurny: ${esc(s.dispatcherName)}` : ''}">
+            <div class="st-avatar-sq">${avInner}</div>
+            <div class="st-pill is-dispatched ${isMy ? 'is-my-post' : ''}">${esc(s.name)}</div>
+          </div>
+        `;
+      } else if (showPill) {
+        html = `<div class="st-pill is-inline ${s.dispatched ? 'is-dispatched' : ''} ${isMy ? 'is-my-post' : ''}" title="${esc(s.name)}"><span class="st-sq"></span>${esc(s.name)}</div>`;
+      } else {
+        html = `<div class="st-dot-only ${s.dispatched ? 'is-dispatched' : ''} ${isMy ? 'is-my-post' : ''}" title="${esc(s.name)}"></div>`;
+      }
 
       let entry = stationMarkers.get(s.id);
       if (!entry) {
@@ -516,7 +575,7 @@
             <div class="info-line"><span>Nast. stacja / ETA</span><b id="dcEta">—</b></div>
             <div class="info-line"><span>Do semafora</span><b id="dcSigDist">—</b></div>
             <div class="info-line"><span>Następny sygnał</span><b id="dcSigAspect">—</b></div>
-            <div class="info-line"><span>Maszynista</span><b id="dcDriver">${t.isPlayer ? (t.steamId ? `<a href="https://steamcommunity.com/profiles/${esc(t.steamId)}" target="_blank" style="color:#7dd3fc;">Steam</a>` : 'Xbox') : 'Bot AI'}</b></div>
+            <div class="info-line"><span>Maszynista</span><b id="dcDriver">—</b></div>
           </div>
 
           <!-- Sugestie wyprzedzania dla dyżurnego -->
@@ -587,6 +646,22 @@
     const asp0 = PKPSignals.resolveAspect(t.nextSignals?.[0]?.speedLimit ?? null, t.nextSignals?.[0]?.nextSpeedHint ?? null, t.nextSignals?.[0]?.isSbl);
     $('dcSigAspect').textContent = `${asp0.code} (${asp0.speedText})`;
 
+    // Maszynista ze zdjęciem i nickiem Steam
+    const drvEl = $('dcDriver');
+    if (drvEl) {
+      if (t.isPlayer) {
+        const av = t.driverAvatar
+          ? `<img src="${esc(t.driverAvatar)}" alt="" referrerpolicy="no-referrer" />`
+          : `<span class="inline-av-fallback">${PLAYER_USER_SVG}</span>`;
+        const lbl = esc(t.driverName || (t.steamId ? 'Steam' : 'Xbox'));
+        drvEl.innerHTML = t.steamId
+          ? `<a href="https://steamcommunity.com/profiles/${esc(t.steamId)}" target="_blank" rel="noopener" class="driver-inline is-round" style="color:#7dd3fc;text-decoration:none;">${av}<span>${lbl}</span></a>`
+          : `<span class="driver-inline is-round">${av}<span>${lbl}</span></span>`;
+      } else {
+        drvEl.textContent = 'Bot AI';
+      }
+    }
+
     // Sugestie wyprzedzania w karcie pociągu
     const sBox = $('dcSuggestionsBox');
     if (t.suggestions && t.suggestions.length > 0) {
@@ -637,12 +712,24 @@
       const codeEl = $(`scCode-${slot}`);
       codeEl.className = `signal-code-badge ${asp.badgeClass}`;
       codeEl.textContent = `${asp.code} • ${asp.speedText}`;
+      const lastSpdText =
+        sig.lastKnownSpeed === 0
+          ? 'ost.: S1'
+          : sig.lastKnownSpeed === 'Vmax'
+            ? 'ost.: Vmax'
+            : Number.isFinite(sig.lastKnownSpeed)
+              ? `ost.: ${sig.lastKnownSpeed} km/h`
+              : 'uczenie…';
       $(`scDist-${slot}`).textContent =
         slot === 1
           ? formatDist(sig.distanceMeters)
           : sig.cumulativeMeters !== null
-            ? `~${formatDist(sig.cumulativeMeters)}`
-            : 'uczenie…';
+            ? sig.source === 'learned' && sig.lastKnownSpeed !== null && sig.lastKnownSpeed !== undefined
+              ? `~${formatDist(sig.cumulativeMeters)} (${lastSpdText})`
+              : `~${formatDist(sig.cumulativeMeters)}`
+            : sig.id
+              ? lastSpdText
+              : 'brak w API';
     }
   }
 
@@ -654,7 +741,17 @@
       .sort((a, b) => a.dist - b.dist)
       .slice(0, 10);
 
-    const disp = s.dispatched ? 'Obsadzona przez gracza' : 'Bot AI (wolna)';
+    const dispHtml = s.dispatched
+      ? (() => {
+          const av = s.dispatcherAvatar
+            ? `<img src="${esc(s.dispatcherAvatar)}" alt="" referrerpolicy="no-referrer" />`
+            : `<span class="inline-av-fallback">${PLAYER_USER_SVG}</span>`;
+          const nm = esc(s.dispatcherName || (s.dispatcherSteamId ? 'Gracz Steam' : 'Gracz Xbox'));
+          return s.dispatcherSteamId
+            ? `<a href="https://steamcommunity.com/profiles/${esc(s.dispatcherSteamId)}" target="_blank" rel="noopener" class="driver-inline is-square" style="color:#86efac;text-decoration:none;vertical-align:middle;">${av}<span>${nm}</span></a>`
+            : `<span class="driver-inline is-square" style="color:#86efac;vertical-align:middle;">${av}<span>${nm}</span></span>`;
+        })()
+      : 'Bot AI (wolna nastawnia)';
     card.innerHTML = `
       ${s.imageUrl ? `<img class="card-banner-img" src="${esc(s.imageUrl)}" alt="${esc(s.name)}" loading="lazy" />` : ''}
       <div class="card-banner">
@@ -662,7 +759,8 @@
           <span class="cat-pill" style="background:${s.dispatched ? '#16a34a' : '#4b5563'}">${esc(s.prefix)}</span>
           <span class="card-train-no" style="font-size:16px;">${esc(s.name)}</span>
         </div>
-        <div class="card-subtitle">${disp} • ${s.canHoldSiding === false ? '<span style="color:#fca5a5;">Bez toru do wyprzedzania (podg)</span>' : 'Ma tor do wyprzedzania'} • ${'★'.repeat(Math.max(1, s.difficulty + 1))}</div>
+        <div class="card-subtitle" style="margin-top:5px;">${dispHtml}</div>
+        <div class="card-subtitle">${s.canHoldSiding === false ? '<span style="color:#fca5a5;">Bez toru do wyprzedzania (podg)</span>' : 'Ma tor do wyprzedzania'} • Trudność: ${'★'.repeat(Math.max(1, s.difficulty + 1))}</div>
         <button class="card-close" id="dcClose">✕</button>
       </div>
       <div class="card-scroll">
@@ -958,6 +1056,10 @@
 
     updateMapTrains(payload.trains);
     updateMapStations(payload.stations);
+    if (state.pendingAutoFit && payload.stations.length > 0) {
+      state.pendingAutoFit = false;
+      fitCurrentServerStations();
+    }
     if (state.selectedTrainNo || state.selectedStationId) updateDetailCard();
     if (state.listOpen) renderListDrawer();
     if (state.suggOpen) renderSuggDrawer();
@@ -1007,7 +1109,7 @@
   // === Obsługa przycisków ===
   $('btnZoomIn').addEventListener('click', () => map.zoomIn());
   $('btnZoomOut').addEventListener('click', () => map.zoomOut());
-  $('btnResetView').addEventListener('click', () => map.setView([51.05, 19.75], 8));
+  $('btnResetView').addEventListener('click', fitCurrentServerStations);
 
   $('btnToggleList').addEventListener('click', () => {
     state.listOpen = !state.listOpen;
@@ -1051,6 +1153,8 @@
   $('serverSelect').addEventListener('change', (e) => {
     state.server = e.target.value;
     localStorage.setItem('sr_server', state.server);
+    document.title = `SimRail ${state.server.toUpperCase()} Live Map`;
+    state.pendingAutoFit = true;
     closeDetailCard();
     connectStream();
     toast(`Serwer: ${state.server.toUpperCase()}`);
@@ -1172,6 +1276,7 @@
   });
 
   // Start
+  document.title = `SimRail ${state.server.toUpperCase()} Live Map`;
   loadServers();
   connectStream();
 })();

@@ -309,100 +309,213 @@ body {
 }
 .hud-bottom-left input { accent-color: #38bdf8; }
 
-/* === CZYSTE MARKERY STACJI (białe etykiety jak na zdjęciu) === */
+/* === PROFESJONALNE MARKERY STACJI (kwadratowy awatar + biała etykieta) === */
+.st-badge {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  transform: translate(-50%, -62%);
+  cursor: pointer;
+  transition: transform 0.14s ease, filter 0.14s ease;
+}
+.st-badge:hover {
+  transform: translate(-50%, -66%) scale(1.08);
+  filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.7));
+}
+.st-avatar-sq {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: #1a202c;
+  border: 2px solid #6b7280;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.7);
+  margin-bottom: -2px;
+  z-index: 2;
+}
+.st-badge.is-dispatched .st-avatar-sq {
+  border-color: #22c55e;
+  box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.35), 0 3px 10px rgba(0, 0, 0, 0.75);
+}
+.st-badge.is-my-post .st-avatar-sq {
+  border-color: #38bdf8;
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.85);
+}
+.st-avatar-sq img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
 .st-pill {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 1px 6px;
-  border-radius: 3px;
-  background: rgba(245, 247, 250, 0.93);
-  color: #111827;
+  padding: 1.5px 7px;
+  border-radius: 4px;
+  background: rgba(248, 250, 252, 0.96);
+  color: #0f172a;
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 800;
+  letter-spacing: -0.01em;
   white-space: nowrap;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
-  border: 1px solid rgba(0, 0, 0, 0.25);
-  transform: translate(-50%, -50%);
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.65);
+  border: 1px solid rgba(15, 23, 42, 0.28);
   cursor: pointer;
 }
+.st-pill.is-inline { transform: translate(-50%, -50%); }
 .st-pill.is-dispatched {
   background: #ffffff;
   border-color: #16a34a;
-  box-shadow: 0 0 0 1px rgba(22, 163, 74, 0.5), 0 2px 6px rgba(0, 0, 0, 0.6);
 }
 .st-pill.is-my-post {
   background: #e0f2fe;
   border-color: #0284c7;
-  box-shadow: 0 0 10px rgba(56, 189, 248, 0.75);
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.75);
 }
 .st-sq {
   width: 6px;
   height: 6px;
   border-radius: 1.5px;
-  background: #6b7280;
+  background: #64748b;
   flex-shrink: 0;
 }
 .st-pill.is-dispatched .st-sq { background: #16a34a; }
 .st-pill.is-my-post .st-sq { background: #0284c7; }
 .st-dot-only {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
   background: #9ca3af;
-  border: 1px solid #111;
+  border: 1.5px solid #0f172a;
   transform: translate(-50%, -50%);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
   cursor: pointer;
 }
-.st-dot-only.is-dispatched { background: #22c55e; }
-.st-dot-only.is-my-post { background: #38bdf8; width: 10px; height: 10px; }
+.st-dot-only.is-dispatched {
+  background: #22c55e;
+  width: 10px;
+  height: 10px;
+}
+.st-dot-only.is-my-post {
+  background: #38bdf8;
+  width: 12px;
+  height: 12px;
+}
 
-/* === CZYSTE MARKERY POCIĄGÓW (małe kolorowe kapsułki jak na zdjęciu) === */
+/* === PROFESJONALNE MARKERY POCIĄGÓW (numer + okrągły awatar Steam) === */
 .tr-wrap {
   display: flex;
   flex-direction: column;
   align-items: center;
-  transform: translate(-50%, -70%);
+  transform: translate(-50%, -62%);
   cursor: pointer;
-  transition: transform 0.12s ease;
+  transition: transform 0.14s ease, filter 0.14s ease;
 }
-.tr-wrap:hover { transform: translate(-50%, -74%) scale(1.12); }
-.tr-wrap.is-selected { transform: translate(-50%, -74%) scale(1.16); }
+.tr-wrap:hover {
+  transform: translate(-50%, -66%) scale(1.12);
+  filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.75));
+}
+.tr-wrap.is-selected {
+  transform: translate(-50%, -68%) scale(1.16);
+}
 
 .tr-tag {
-  padding: 1px 5px;
-  border-radius: 3px;
+  padding: 1px 6px;
+  border-radius: 4px;
   font-family: var(--mono);
   font-size: 9.5px;
   font-weight: 800;
   color: #ffffff;
   white-space: nowrap;
   line-height: 1.25;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.65);
-  border: 1px solid rgba(0, 0, 0, 0.35);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.75);
+  border: 1px solid rgba(0, 0, 0, 0.4);
+  margin-bottom: -3px;
+  z-index: 2;
+  letter-spacing: 0.01em;
 }
-.tr-wrap.is-at-red .tr-tag {
-  box-shadow: 0 0 0 1.5px #ef4444, 0 0 10px rgba(239, 68, 68, 0.65);
+.tr-avatar-circle {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: #181c23;
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.78);
+  position: relative;
+}
+.tr-avatar-circle img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.tr-avatar-circle.is-bot {
+  width: 20px;
+  height: 20px;
+  border-color: rgba(148, 163, 184, 0.65);
+  background: #161b24;
+}
+.tr-avatar-circle.is-xbox {
+  border-color: #22c55e;
+  background: #0d2618;
+}
+/* Pierścień statusu semafora wokół awatara */
+.tr-wrap.sig-ring-red .tr-avatar-circle {
+  border-color: #ef4444;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.35), 0 0 12px rgba(239, 68, 68, 0.75);
+}
+.tr-wrap.sig-ring-red .tr-tag {
+  box-shadow: 0 0 0 1px #ef4444, 0 2px 6px rgba(0, 0, 0, 0.75);
+}
+.tr-wrap.sig-ring-amber .tr-avatar-circle {
+  border-color: #f59e0b;
+  box-shadow: 0 0 0 1.5px rgba(245, 158, 11, 0.35), 0 3px 10px rgba(0, 0, 0, 0.78);
+}
+.tr-wrap.sig-ring-100 .tr-avatar-circle {
+  border-color: #10b981;
+}
+.tr-wrap.is-selected .tr-avatar-circle {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 2.5px #a855f7, 0 0 16px rgba(168, 85, 247, 0.9);
 }
 .tr-wrap.is-selected .tr-tag {
-  box-shadow: 0 0 0 2px #ffffff, 0 0 14px rgba(168, 85, 247, 0.9);
+  box-shadow: 0 0 0 1.5px #ffffff, 0 0 12px rgba(168, 85, 247, 0.9);
 }
-.tr-puck {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  margin-top: 2px;
-  background: #181c22;
-  border: 2px solid #ffffff;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
+
+.avatar-fallback-txt {
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 800;
+  color: #cbd5e1;
+  line-height: 1;
 }
-.tr-wrap.is-player .tr-puck {
-  background: #0ea5e9;
-  border-color: #ffffff;
+.driver-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
-.tr-wrap.is-at-red .tr-puck {
-  border-color: #ef4444;
+.driver-inline img,
+.driver-inline .inline-av-fallback {
+  width: 20px;
+  height: 20px;
+  object-fit: cover;
+  display: grid;
+  place-items: center;
+  background: #232a36;
+  border: 1px solid rgba(255, 255, 255, 0.25);
 }
+.driver-inline.is-round img,
+.driver-inline.is-round .inline-av-fallback { border-radius: 50%; }
+.driver-inline.is-square img,
+.driver-inline.is-square .inline-av-fallback { border-radius: 4px; border-color: rgba(34, 197, 94, 0.7); }
+
+.src-predicted { background: rgba(14, 165, 233, 0.22); color: #7dd3fc; }
 
 .tr-wrap-dot {
   width: 11px;
