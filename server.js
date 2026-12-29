@@ -19,6 +19,10 @@ const GRAPH_SAVE_INTERVAL_MS = 30000;
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const GRAPH_FILE = path.join(__dirname, 'signal-graph.json');
+const STEAM_CACHE_FILE = path.join(__dirname, 'steam-profiles.json');
+const STEAM_TTL_OK_MS = 24 * 3600 * 1000;
+const STEAM_TTL_ERR_MS = 60 * 60 * 1000;
+const STEAM_MAX_CONCURRENT = 3;
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -32,6 +36,120 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon',
   '.webp': 'image/webp',
 };
+
+// === CACHE PROFILI STEAM (AWATAR + NICK, BEZ KLUCZA API) ===
+const steamProfiles = new Map(); // steamId -> { name, avatar, fetchedAt, ok }
+const steamQueue = [];
+const steamQueuedSet = new Set();
+let steamInFlight = 0;
+let steamCacheDirty = false;
+
+function loadSteamCache() {
+  try {
+    if (!fs.existsSync(STEAM_CACHE_FILE)) return;
+    const raw = JSON.parse(fs.readFileSync(STEAM_CACHE_FILE, 'utf8').replace(/^\uFEFF/, ''));
+    if (raw && typeof raw === 'object') {
+      for (const [id, entry] of Object.entries(raw)) {
+        if (entry && entry.fetchedAt) steamProfiles.set(id, entry);
+      }
+      console.log(`[Steam] Wczytano ${steamProfiles.size} profili z pamięci podręcznej.`);
+    }
+  } catch (err) {
+    console.warn(`[Steam] Nie udało się wczytać cache: ${err.message}`);
+  }
+}
+
+function saveSteamCache() {
+  if (!steamCacheDirty) return;
+  try {
+    const obj = {};
+    for (const [id, entry] of steamProfiles) obj[id] = entry;
+    const tmp = `${STEAM_CACHE_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(obj), 'utf8');
+    fs.renameSync(tmp, STEAM_CACHE_FILE);
+    steamCacheDirty = false;
+  } catch (err) {
+    console.warn(`[Steam] Błąd zapisu cache: ${err.message}`);
+  }
+}
+
+function fetchText(url, timeoutMs = 7000) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(
+      url,
+      {
+        headers: {
+          'User-Agent': 'SimRail-LiveMap/1.0',
+          'Accept': 'application/xml, text/xml, */*',
+        },
+        timeout: timeoutMs,
+      },
+      (res) => {
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          res.resume();
+          return reject(new Error(`HTTP ${res.statusCode}`));
+        }
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+        res.on('error', reject);
+      }
+    );
+    req.on('timeout', () => req.destroy(new Error('Timeout')));
+    req.on('error', reject);
+  });
+}
+
+function extractXmlTag(xml, tag) {
+  const re = new RegExp(`<${tag}>(?:<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>|([^<]*))</${tag}>`, 'i');
+  const m = xml.match(re);
+  if (!m) return null;
+  const val = (m[1] !== undefined ? m[1] : m[2] || '').trim();
+  return val || null;
+}
+
+function pumpSteamQueue() {
+  while (steamInFlight < STEAM_MAX_CONCURRENT && steamQueue.length > 0) {
+    const id = steamQueue.shift();
+    steamQueuedSet.delete(id);
+    steamInFlight += 1;
+    fetchText(`https://steamcommunity.com/profiles/${encodeURIComponent(id)}/?xml=1`, 7000)
+      .then((xml) => {
+        const name = extractXmlTag(xml, 'steamID');
+        const avatar = extractXmlTag(xml, 'avatarMedium') || extractXmlTag(xml, 'avatarIcon');
+        if (name || avatar) {
+          steamProfiles.set(id, { name: name || null, avatar: avatar || null, fetchedAt: Date.now(), ok: true });
+        } else {
+          steamProfiles.set(id, { name: null, avatar: null, fetchedAt: Date.now(), ok: false });
+        }
+        steamCacheDirty = true;
+      })
+      .catch(() => {
+        steamProfiles.set(id, { name: null, avatar: null, fetchedAt: Date.now(), ok: false });
+        steamCacheDirty = true;
+      })
+      .finally(() => {
+        steamInFlight -= 1;
+        pumpSteamQueue();
+      });
+  }
+}
+
+function getSteamProfile(steamId) {
+  if (!steamId || !/^\d{15,20}$/.test(String(steamId))) return { name: null, avatar: null };
+  const id = String(steamId);
+  const cached = steamProfiles.get(id);
+  const now = Date.now();
+  const ttl = cached?.ok ? STEAM_TTL_OK_MS : STEAM_TTL_ERR_MS;
+  if (!cached || now - cached.fetchedAt > ttl) {
+    if (!steamQueuedSet.has(id)) {
+      steamQueuedSet.add(id);
+      steamQueue.push(id);
+      pumpSteamQueue();
+    }
+  }
+  return cached ? { name: cached.name, avatar: cached.avatar } : { name: null, avatar: null };
+}
 
 // === NARZĘDZIA SIECIOWE ===
 function fetchJSON(url, timeoutMs = 15000) {
@@ -432,6 +550,7 @@ async function refreshStations(st) {
           : null;
         const lat = Number(s.Latititude ?? s.Latitude);
         const lon = Number(s.Longitude ?? s.Longitute);
+        const prof = getSteamProfile(disp?.SteamId || null);
         const item = {
           id: s.id,
           name: s.Name,
@@ -445,6 +564,8 @@ async function refreshStations(st) {
           canHoldSiding: canStationHoldSiding(s.Name),
           dispatcherSteamId: disp?.SteamId || null,
           dispatcherXboxId: disp?.XboxId || null,
+          dispatcherName: prof.name,
+          dispatcherAvatar: prof.avatar,
         };
         if (Number.isFinite(lat) && Number.isFinite(lon)) {
           coords.set(normalizeName(s.Name), { lat, lon, prefix: s.Prefix, name: s.Name });
@@ -527,14 +648,62 @@ async function refreshEDRInBackground(st) {
   }
 }
 
-function resolveNextSignals(sig0, dist0, spd0, liveSignalStates, nowMs, preferredPrefix) {
+function parseSblNumber(sigId) {
+  if (!sigId) return null;
+  const m = String(sigId).match(/^(L\d+)_(\d+)([A-Za-z]?)$/i);
+  if (!m) return null;
+  return { line: m[1].toUpperCase(), num: Number(m[2]), suffix: m[3] || '' };
+}
+
+/**
+ * Awaryjna predykcja kolejnego semafora SBL na tej samej linii i parzystości (gdy brak jeszcze krawędzi w grafie).
+ */
+function inferNextSblSignal(currentId, prevId, visited) {
+  const cur = parseSblNumber(currentId);
+  if (!cur) return null;
+  const curParity = cur.num % 2;
+  let dir = null; // +1 rosnąco, -1 malejąco
+  const prevParsed = parseSblNumber(prevId);
+  if (prevParsed && prevParsed.line === cur.line && prevParsed.num !== cur.num) {
+    dir = cur.num > prevParsed.num ? 1 : -1;
+  } else {
+    // Wywnioskuj kierunek z istniejących krawędzi sąsiednich semaforów SBL na tej samej linii
+    const node = signalGraph.nodes[currentId];
+    if (node && node.edges) {
+      for (const nextKey of Object.keys(node.edges)) {
+        const np = parseSblNumber(nextKey);
+        if (np && np.line === cur.line && np.num !== cur.num) {
+          dir = np.num > cur.num ? 1 : -1;
+          break;
+        }
+      }
+    }
+  }
+  if (dir === null) return null;
+
+  let bestNode = null;
+  let bestGap = Infinity;
+  for (const node of Object.values(signalGraph.nodes)) {
+    if (!node || visited.has(node.id)) continue;
+    const np = parseSblNumber(node.id);
+    if (!np || np.line !== cur.line || np.num % 2 !== curParity) continue;
+    const gap = dir > 0 ? np.num - cur.num : cur.num - np.num;
+    if (gap > 0 && gap <= 35 && gap < bestGap) {
+      bestGap = gap;
+      bestNode = node;
+    }
+  }
+  return bestNode ? { node: bestNode, estDist: Math.round(bestGap * 100) } : null;
+}
+
+function resolveNextSignals(sig0, dist0, spd0, liveSignalStates, nowMs, preferredPrefix, prevSignalId) {
   const result = [];
 
   if (!sig0) {
     return [
       { slot: 1, id: null, display: 'Brak danych', source: 'none', speedLimit: null, distanceMeters: null, cumulativeMeters: null, isSbl: false, nextSpeedHint: null, ageSec: null },
-      { slot: 2, id: null, display: 'Oczekuje na naukę', source: 'none', speedLimit: null, distanceMeters: null, cumulativeMeters: null, isSbl: false, nextSpeedHint: null, ageSec: null },
-      { slot: 3, id: null, display: 'Oczekuje na naukę', source: 'none', speedLimit: null, distanceMeters: null, cumulativeMeters: null, isSbl: false, nextSpeedHint: null, ageSec: null },
+      { slot: 2, id: null, display: 'Brak danych z API', source: 'none', speedLimit: null, distanceMeters: null, cumulativeMeters: null, isSbl: false, nextSpeedHint: null, ageSec: null },
+      { slot: 3, id: null, display: 'Brak danych z API', source: 'none', speedLimit: null, distanceMeters: null, cumulativeMeters: null, isSbl: false, nextSpeedHint: null, ageSec: null },
     ];
   }
 
@@ -555,14 +724,51 @@ function resolveNextSignals(sig0, dist0, spd0, liveSignalStates, nowMs, preferre
     branchCount: 0,
   });
 
-  // Semafor #2 i #3 — z żywego grafu szlaku + aktualnych odczytów od innych pociągów
+  // Semafor #2 i #3 — z żywego grafu szlaku + aktualnych odczytów od innych pociągów + fallback SBL
   let currentId = sig0.id;
+  let prevId = prevSignalId && prevSignalId !== sig0.id ? prevSignalId : null;
   let cumDist = Number.isFinite(dist0) ? dist0 : 0;
   const visited = new Set([sig0.id]);
+  if (prevId) visited.add(prevId);
 
   for (let slot = 2; slot <= 3; slot++) {
-    const node = signalGraph.nodes[currentId];
-    if (!node || !node.edges) {
+    const node = currentId ? signalGraph.nodes[currentId] : null;
+    let nextNode = null;
+    let edgeAvgDist = null;
+    let edgeHits = 0;
+    let branchCount = 0;
+    let alternatives = [];
+    let isPredictedSbl = false;
+
+    const candidates = node && node.edges
+      ? Object.entries(node.edges)
+          .filter(([targetId]) => !visited.has(targetId))
+          .map(([targetId, edge]) => {
+            const targetNode = signalGraph.nodes[targetId];
+            const prefixBonus =
+              preferredPrefix && targetNode && targetNode.prefix === preferredPrefix ? 100000 : 0;
+            return { targetId, edge, score: prefixBonus + edge.count };
+          })
+          .sort((a, b) => b.score - a.score)
+      : [];
+
+    if (candidates.length > 0) {
+      const best = candidates[0];
+      nextNode = signalGraph.nodes[best.targetId] || { id: best.targetId, display: best.targetId.replace(/_/g, ' '), shortName: best.targetId, isSbl: false };
+      edgeAvgDist = best.edge.distCount > 0 ? Math.round(best.edge.distSum / best.edge.distCount) : null;
+      edgeHits = best.edge.count;
+      branchCount = candidates.length;
+      alternatives = candidates.slice(1, 3).map((c) => c.targetId.replace(/_/g, ' '));
+    } else if (currentId) {
+      const sblGuess = inferNextSblSignal(currentId, prevId, visited);
+      if (sblGuess) {
+        nextNode = sblGuess.node;
+        edgeAvgDist = sblGuess.estDist;
+        isPredictedSbl = true;
+      }
+    }
+
+    if (!nextNode) {
       result.push({
         slot,
         id: null,
@@ -580,83 +786,56 @@ function resolveNextSignals(sig0, dist0, spd0, liveSignalStates, nowMs, preferre
       continue;
     }
 
-    const candidates = Object.entries(node.edges)
-      .filter(([targetId]) => !visited.has(targetId))
-      .map(([targetId, edge]) => {
-        const targetNode = signalGraph.nodes[targetId];
-        const prefixBonus =
-          preferredPrefix && targetNode && targetNode.prefix === preferredPrefix ? 100000 : 0;
-        return { targetId, edge, score: prefixBonus + edge.count };
-      })
-      .sort((a, b) => b.score - a.score);
-
-    if (candidates.length === 0) {
-      result.push({
-        slot,
-        id: null,
-        display: 'Niepoznany odcinek',
-        source: 'unknown',
-        speedLimit: null,
-        distanceMeters: null,
-        cumulativeMeters: null,
-        isSbl: false,
-        nextSpeedHint: null,
-        ageSec: null,
-        branchCount: 0,
-      });
-      currentId = null;
-      continue;
-    }
-
-    const best = candidates[0];
-    const nextNode = signalGraph.nodes[best.targetId];
-    const edgeAvgDist =
-      best.edge.distCount > 0 ? Math.round(best.edge.distSum / best.edge.distCount) : null;
     if (edgeAvgDist !== null && cumDist !== null) {
       cumDist += edgeAvgDist;
     } else {
       cumDist = null;
     }
 
-    const liveOther = liveSignalStates.get(best.targetId);
-    let source = 'learned';
+    const liveOther = liveSignalStates.get(nextNode.id);
+    let source = isPredictedSbl ? 'predicted' : 'learned';
     let speedLimit = null;
     let ageSec = null;
 
-    if (liveOther && nowMs - liveOther.seenAt < 12000) {
+    if (liveOther && nowMs - liveOther.seenAt < 15000) {
       source = 'live-other';
       speedLimit = liveOther.speed;
       ageSec = Math.round((nowMs - liveOther.seenAt) / 1000);
-    } else if (nextNode && nextNode.lastSpeed !== null) {
+    } else if (nextNode.lastSpeed !== null && nextNode.lastSpeed !== undefined) {
       const age = Math.round((nowMs - (nextNode.lastSeenAt || nowMs)) / 1000);
-      source = age <= 90 ? 'recent' : 'learned';
-      speedLimit = age <= 90 ? nextNode.lastSpeed : null;
+      if (age <= 180) {
+        source = 'recent';
+        speedLimit = nextNode.lastSpeed;
+      } else {
+        source = isPredictedSbl ? 'predicted' : 'learned';
+        speedLimit = null;
+      }
       ageSec = age;
     }
 
-    visited.add(best.targetId);
+    visited.add(nextNode.id);
     result.push({
       slot,
-      id: best.targetId,
-      display: nextNode ? nextNode.display : best.targetId.replace(/_/g, ' '),
-      shortName: nextNode?.shortName || best.targetId,
-      prefix: nextNode?.prefix || null,
-      line: nextNode?.line || null,
-      isSbl: Boolean(nextNode?.isSbl),
+      id: nextNode.id,
+      display: nextNode.display || nextNode.id.replace(/_/g, ' '),
+      shortName: nextNode.shortName || nextNode.id,
+      prefix: nextNode.prefix || null,
+      line: nextNode.line || null,
+      isSbl: Boolean(nextNode.isSbl),
       source,
       speedLimit,
-      lastKnownSpeed: nextNode?.lastSpeed ?? null,
+      lastKnownSpeed: nextNode.lastSpeed ?? null,
       distanceMeters: edgeAvgDist,
       cumulativeMeters: cumDist !== null ? Math.round(cumDist) : null,
       ageSec,
-      edgeHits: best.edge.count,
-      branchCount: candidates.length,
-      alternatives: candidates.slice(1, 3).map((c) => c.targetId.replace(/_/g, ' ')),
+      edgeHits,
+      branchCount,
+      alternatives,
     });
-    currentId = best.targetId;
+    prevId = currentId;
+    currentId = nextNode.id;
   }
 
-  // Uzupełnij wskazówkę o następnym semaforze (do dedukcji S2/S3/S4/S5, S6–S9, S10–S13!)
   for (let i = 0; i < result.length; i++) {
     const next = result[i + 1];
     result[i].nextSpeedHint = next ? next.speedLimit : null;
@@ -844,7 +1023,7 @@ function estimateTrainProgress(trainObj, edrEntry, st, serverLocalMs) {
 }
 
 // Posterunki BEZ toru głównego dodatkowego do odstawienia / wyprzedzania pociągu
-// (głównie posterunki odgałęźne podg oraz węzły bez torów postojowych dla wyprzedzania)
+// (posterunki odgałęźne podg oraz punkty bez torów postojowych dla wyprzedzania — w tym Lublin Region DLC!)
 const NO_OVERTAKE_POSTS = new Set([
   'dorota',
   'juliusz',
@@ -860,9 +1039,11 @@ const NO_OVERTAKE_POSTS = new Set([
   'zakowice poludniowe',
   'glinnik',
   'warszawa wlochy',
+  // Lublin Region DLC (Linia nr 7):
+  'adampol', // podg Adampol — brak toru do wyprzedzania
 ]);
 
-// Małe posterunki / przystanki, gdzie nie powinno się odstawiać bardzo długich składów towarowych (> 450 m)
+// Małe posterunki / mijanki, gdzie nie powinno się odstawiać długich składów towarowych (> 450 m)
 const SHORT_SIDING_POSTS = new Set([
   'niedzwiedz',
   'slomniki',
@@ -874,6 +1055,9 @@ const SHORT_SIDING_POSTS = new Set([
   'jackowice',
   'rokiciny',
   'witonia',
+  // Lublin Region DLC (Linia nr 7):
+  'minkowice',
+  'zawadowka',
 ]);
 
 function canStationHoldSiding(name) {
@@ -1302,6 +1486,12 @@ function buildPayload(st) {
   const restricted = trains.filter((t) => typeof t.signalSpeed === 'number' && t.signalSpeed > 0 && t.signalSpeed <= 130).length;
   const delayed5 = trains.filter((t) => typeof t.delayMin === 'number' && t.delayMin >= 5).length;
   const dispatchedStations = st.stations.filter((s) => s.dispatched).length;
+  const stationsEnriched = st.stations.map((s) => {
+    if (!s.dispatcherSteamId) return s;
+    const prof = steamProfiles.get(s.dispatcherSteamId);
+    if (!prof) return s;
+    return { ...s, dispatcherName: prof.name, dispatcherAvatar: prof.avatar };
+  });
 
   return {
     server: st.code,
@@ -1328,7 +1518,7 @@ function buildPayload(st) {
       suggestionsCount: st.suggestions.length,
     },
     trains,
-    stations: st.stations,
+    stations: stationsEnriched,
     alerts: st.alerts,
     suggestions: st.suggestions,
   };
@@ -1454,12 +1644,18 @@ async function pollServer(st) {
       }
       const waitRedSec = stoppedRedSince ? Math.round((now - stoppedRedSince) / 1000) : 0;
 
-      // Zapamiętaj do następnego ticka
+      // Zapamiętaj do następnego ticka (wraz z poprzednim semaforem, by nie cofać się w grafie!)
+      const lastPrevSignalId =
+        sig && prev?.signalId && prev.signalId !== sig.id
+          ? prev.signalId
+          : prev?.prevSignalId || null;
+
       st.trainMemory.set(memKey, {
         lat,
         lon,
         bearing,
         signalId: sig?.id || prev?.signalId || null,
+        prevSignalId: lastPrevSignalId,
         distToSig: Number.isFinite(dist) ? dist : null,
         sigSpeed: spdNorm,
         seenAt: now,
@@ -1469,6 +1665,7 @@ async function pollServer(st) {
       const category = getTrainCategory(raw.TrainName, trainNo);
       const isPlayer =
         raw.Type === 'user' || Boolean(td.ControlledBySteamID) || Boolean(td.ControlledByXboxID);
+      const driverProf = getSteamProfile(td.ControlledBySteamID || null);
       const edrEntry = st.edrMap.get(trainNo) || null;
       const progress = estimateTrainProgress(raw, edrEntry, st, serverLocalMs);
 
@@ -1494,7 +1691,8 @@ async function pollServer(st) {
         spdNorm,
         liveStates,
         now,
-        nearestStation?.prefix || null
+        nearestStation?.prefix || null,
+        lastPrevSignalId
       );
 
       // Przewidywany czas do semafora #1 w sekundach
@@ -1585,6 +1783,8 @@ async function pollServer(st) {
         isPlayer,
         steamId: td.ControlledBySteamID || null,
         xboxId: td.ControlledByXboxID || null,
+        driverName: driverProf.name,
+        driverAvatar: driverProf.avatar,
         inBorderArea: Boolean(td.InBorderStationArea),
         lat,
         lon,
@@ -1850,15 +2050,19 @@ const server = http.createServer((req, res) => {
 });
 
 loadSignalGraph();
+loadSteamCache();
 ensurePolling(DEFAULT_SERVER);
 setInterval(saveSignalGraph, GRAPH_SAVE_INTERVAL_MS);
+setInterval(saveSteamCache, 60000);
 
 process.on('SIGINT', () => {
   saveSignalGraph();
+  saveSteamCache();
   process.exit(0);
 });
 process.on('SIGTERM', () => {
   saveSignalGraph();
+  saveSteamCache();
   process.exit(0);
 });
 
