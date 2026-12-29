@@ -80,14 +80,16 @@
     return { text: d > 0 ? `+${d}'` : 'Planowo', cls: 'is-ok' };
   }
 
-  function sourceLabel(src, ageSec) {
+  function sourceLabel(src, ageSec, ambiguous, occupiedBy) {
     switch (src) {
-      case 'live': return { text: 'LIVE', cls: 'src-live', desc: 'Bezpośrednio z API SimRail.' };
-      case 'live-other': return { text: 'LIVE*', cls: 'src-live-other', desc: `Odczyt na żywo od innego składu (${ageSec ?? 0} s temu).` };
-      case 'recent': return { text: `~${ageSec ?? 0}s`, cls: 'src-recent', desc: `Zapamiętany stan z grafu (${ageSec ?? 0} s temu).` };
-      case 'predicted': return { text: 'PROG', cls: 'src-predicted', desc: 'Kolejny semafor wyznaczony z numeracji SBL tej linii (oczekuje na live odczyt).' };
-      case 'learned': return { text: 'GRAF', cls: 'src-learned', desc: 'Semafor poznany z przejazdów na serwerze; brak świeżego stanu z ostatnich 3 min.' };
-      default: return { text: 'BRAK', cls: 'src-unknown', desc: 'Brak danych z API lub niepoznany odcinek.' };
+      case 'live': return { text: 'LIVE', cls: 'src-live', desc: 'Bezpośrednio z API SimRail (aktualny odczyt).' };
+      case 'live-other': return { text: ambiguous ? 'LIVE?' : 'LIVE*', cls: ambiguous ? 'src-recent' : 'src-live-other', desc: ambiguous ? `Na rozjeździe tory się rozchodzą — inny skład widzi ten semafor na żywo (${ageSec ?? 0} s temu).` : `Odczyt na żywo od innego składu (${ageSec ?? 0} s temu).` };
+      case 'sbl-occ': return { text: 'ZAJ.', cls: 'src-sbl-occ', desc: `Odstęp za semaforem zajęty${occupiedBy ? ` przez pociąg ${occupiedBy}` : ''} — zgodnie z SBL wskazuje S1 (Stój)!` };
+      case 'sbl-auto': return { text: 'SBL', cls: 'src-sbl-auto', desc: 'Odstęp SBL wolny — automatyczny sygnał zezwalający (S2 zielone lub S5 pomarańczowe przed zajętym odstępem).' };
+      case 'predicted': return { text: 'PROG', cls: 'src-predicted', desc: 'Kolejny semafor wyznaczony z numeracji SBL tej linii i kierunku jazdy.' };
+      case 'learned': return { text: ambiguous ? 'ROZJ.' : 'GRAF', cls: ambiguous ? 'src-recent' : 'src-learned', desc: ambiguous ? 'Rozjazd bez pewnego dopasowania trasy — najczęstszy wariant z grafu.' : 'Semafor stacyjny sterowany przez dyżurnego — brak pociągu zgłaszającego aktualne światło.' };
+      case 'border': return { text: 'KON.', cls: 'src-unknown', desc: 'Ostatni semafor przed granicą mapy SimRail lub zjazdem bez dalszego sygnału.' };
+      default: return { text: 'BRAK', cls: 'src-unknown', desc: 'Brak dalszych danych z API lub niepoznany odcinek.' };
     }
   }
 
@@ -695,12 +697,12 @@
       const slot = i + 1;
       const sig = sigs[i] || { display: 'Brak danych', source: 'none', speedLimit: null, distanceMeters: null, cumulativeMeters: null, isSbl: false, nextSpeedHint: null, ageSec: null };
       const asp = PKPSignals.resolveAspect(sig.speedLimit, sig.nextSpeedHint, sig.isSbl);
-      const src = sourceLabel(sig.source, sig.ageSec);
+      const src = sourceLabel(sig.source, sig.ageSec, sig.ambiguous, sig.occupiedBy);
       $(`sc-${slot}`).classList.toggle('is-stop', asp.isStop);
       const srcEl = $(`scSrc-${slot}`);
       srcEl.className = `source-tag ${src.cls}`;
       srcEl.textContent = src.text;
-      srcEl.title = src.desc;
+      srcEl.title = sig.alternatives?.length ? `${src.desc} Inne gałęzie: ${sig.alternatives.join(', ')}` : src.desc;
 
       const svgKey = `${sig.id}|${sig.display}|${asp.code}|${asp.speedPlate}|${sig.isSbl}`;
       if (state.svgCache[slot] !== svgKey) {
@@ -723,13 +725,17 @@
       $(`scDist-${slot}`).textContent =
         slot === 1
           ? formatDist(sig.distanceMeters)
-          : sig.cumulativeMeters !== null
-            ? sig.source === 'learned' && sig.lastKnownSpeed !== null && sig.lastKnownSpeed !== undefined
-              ? `~${formatDist(sig.cumulativeMeters)} (${lastSpdText})`
-              : `~${formatDist(sig.cumulativeMeters)}`
-            : sig.id
-              ? lastSpdText
-              : 'brak w API';
+          : sig.source === 'border'
+            ? 'granica mapy'
+            : sig.source === 'sbl-occ' && sig.occupiedBy
+              ? `~${formatDist(sig.cumulativeMeters)} (poc. ${sig.occupiedBy})`
+              : sig.cumulativeMeters !== null
+                ? sig.source === 'learned' && sig.lastKnownSpeed !== null && sig.lastKnownSpeed !== undefined
+                  ? `~${formatDist(sig.cumulativeMeters)} (${lastSpdText})`
+                  : `~${formatDist(sig.cumulativeMeters)}`
+                : sig.id
+                  ? lastSpdText
+                  : 'brak w API';
     }
   }
 
@@ -930,7 +936,7 @@
     if (!t || !t.nextSignals?.[slotIdx]) return;
     const sig = t.nextSignals[slotIdx];
     const asp = PKPSignals.resolveAspect(sig.speedLimit, sig.nextSpeedHint, sig.isSbl);
-    const src = sourceLabel(sig.source, sig.ageSec);
+    const src = sourceLabel(sig.source, sig.ageSec, sig.ambiguous, sig.occupiedBy);
     $('signalModalTitle').textContent = `Semafor #${sig.slot}: ${sig.display} (${asp.code})`;
     $('signalModalBody').innerHTML = `
       <div class="signal-zoom-layout">
