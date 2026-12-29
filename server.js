@@ -422,18 +422,44 @@ function recordSignalObservation(sigInfo, speedNorm, lat, lon, nowMs) {
   graphDirty = true;
 }
 
-function recordSignalEdge(fromId, toId, estDistMeters, nowMs) {
+function recordSignalEdge(fromId, toId, estDistMeters, nowMs, ctx = null) {
   if (!fromId || !toId || fromId === toId) return;
   const fromNode = signalGraph.nodes[fromId];
   if (!fromNode) return;
   if (!fromNode.edges) fromNode.edges = {};
-  const edge = fromNode.edges[toId] || { count: 0, distSum: 0, distCount: 0, lastAt: 0 };
+
+  // Odrzuć oczywiste anomalie odwrotnego przejścia (np. teleport / błąd API gdy odwrotna krawędź ma ≥ 15× przejazdów)
+  const revEdge = signalGraph.nodes[toId]?.edges?.[fromId];
+  const curEdge = fromNode.edges[toId];
+  if (revEdge && revEdge.count >= 15 && (!curEdge || curEdge.count < 2) && (!Number.isFinite(estDistMeters) || estDistMeters > 2500)) {
+    return;
+  }
+
+  const edge = curEdge || { count: 0, distSum: 0, distCount: 0, lastAt: 0 };
   edge.count += 1;
   edge.lastAt = nowMs;
   if (Number.isFinite(estDistMeters) && estDistMeters >= 50 && estDistMeters <= 12000) {
     edge.distSum += estDistMeters;
     edge.distCount += 1;
   }
+
+  // Zapamiętaj kontekst trasy (następny przystanek, linia, kategoria), żeby na rozjazdach wybierać WŁAŚCIWY semafor!
+  if (ctx) {
+    if (ctx.nextStopNorm) {
+      if (!edge.nextStops) edge.nextStops = {};
+      edge.nextStops[ctx.nextStopNorm] = (edge.nextStops[ctx.nextStopNorm] || 0) + 1;
+    }
+    if (ctx.line !== null && ctx.line !== undefined) {
+      const lk = String(ctx.line);
+      if (!edge.lines) edge.lines = {};
+      edge.lines[lk] = (edge.lines[lk] || 0) + 1;
+    }
+    if (ctx.group) {
+      if (!edge.groups) edge.groups = {};
+      edge.groups[ctx.group] = (edge.groups[ctx.group] || 0) + 1;
+    }
+  }
+
   fromNode.edges[toId] = edge;
   graphDirty = true;
 }
@@ -655,29 +681,23 @@ function parseSblNumber(sigId) {
   return { line: m[1].toUpperCase(), num: Number(m[2]), suffix: m[3] || '' };
 }
 
+function angleDiffDeg(a, b) {
+  let d = Math.abs(a - b) % 360;
+  return d > 180 ? 360 - d : d;
+}
+
 /**
- * Awaryjna predykcja kolejnego semafora SBL na tej samej linii i parzystości (gdy brak jeszcze krawędzi w grafie).
+ * Awaryjna predykcja kolejnego semafora SBL na tej samej linii i parzystości
+ * z obowiązkową kontrolą kierunku GPS (kąt ≤ 65° przed pociągiem), żeby nigdy nie wskazać złego semafora.
  */
-function inferNextSblSignal(currentId, prevId, visited) {
+function inferNextSblSignal(currentId, prevId, visited, trainLat, trainLon, trainBearing) {
   const cur = parseSblNumber(currentId);
   if (!cur) return null;
   const curParity = cur.num % 2;
-  let dir = null; // +1 rosnąco, -1 malejąco
+  let dir = null;
   const prevParsed = parseSblNumber(prevId);
   if (prevParsed && prevParsed.line === cur.line && prevParsed.num !== cur.num) {
     dir = cur.num > prevParsed.num ? 1 : -1;
-  } else {
-    // Wywnioskuj kierunek z istniejących krawędzi sąsiednich semaforów SBL na tej samej linii
-    const node = signalGraph.nodes[currentId];
-    if (node && node.edges) {
-      for (const nextKey of Object.keys(node.edges)) {
-        const np = parseSblNumber(nextKey);
-        if (np && np.line === cur.line && np.num !== cur.num) {
-          dir = np.num > cur.num ? 1 : -1;
-          break;
-        }
-      }
-    }
   }
   if (dir === null) return null;
 
@@ -688,7 +708,24 @@ function inferNextSblSignal(currentId, prevId, visited) {
     const np = parseSblNumber(node.id);
     if (!np || np.line !== cur.line || np.num % 2 !== curParity) continue;
     const gap = dir > 0 ? np.num - cur.num : cur.num - np.num;
-    if (gap > 0 && gap <= 35 && gap < bestGap) {
+    if (gap <= 0 || gap > 30) continue;
+
+    // Weryfikacja geograficzna: kandydat MUSI leżeć przed pociągiem!
+    if (
+      Number.isFinite(trainLat) &&
+      Number.isFinite(trainLon) &&
+      Number.isFinite(node.lastLat) &&
+      Number.isFinite(node.lastLon)
+    ) {
+      const distM = haversineMeters(trainLat, trainLon, node.lastLat, node.lastLon);
+      if (distM > 6000 || distM < 80) continue;
+      if (Number.isFinite(trainBearing) && trainBearing !== 0) {
+        const brg = computeBearing(trainLat, trainLon, node.lastLat, node.lastLon);
+        if (angleDiffDeg(trainBearing, brg) > 65) continue;
+      }
+    }
+
+    if (gap < bestGap) {
       bestGap = gap;
       bestNode = node;
     }
@@ -696,16 +733,18 @@ function inferNextSblSignal(currentId, prevId, visited) {
   return bestNode ? { node: bestNode, estDist: Math.round(bestGap * 100) } : null;
 }
 
-function resolveNextSignals(sig0, dist0, spd0, liveSignalStates, nowMs, preferredPrefix, prevSignalId) {
+function resolveNextSignals(sig0, dist0, spd0, liveSignalStates, nowMs, prevSignalId, routeCtx) {
   const result = [];
 
   if (!sig0) {
     return [
-      { slot: 1, id: null, display: 'Brak danych', source: 'none', speedLimit: null, distanceMeters: null, cumulativeMeters: null, isSbl: false, nextSpeedHint: null, ageSec: null },
-      { slot: 2, id: null, display: 'Brak danych z API', source: 'none', speedLimit: null, distanceMeters: null, cumulativeMeters: null, isSbl: false, nextSpeedHint: null, ageSec: null },
-      { slot: 3, id: null, display: 'Brak danych z API', source: 'none', speedLimit: null, distanceMeters: null, cumulativeMeters: null, isSbl: false, nextSpeedHint: null, ageSec: null },
+      { slot: 1, id: null, display: 'Brak danych', source: 'none', speedLimit: null, distanceMeters: null, cumulativeMeters: null, isSbl: false, nextSpeedHint: null, ageSec: null, ambiguous: false },
+      { slot: 2, id: null, display: 'Brak w API', source: 'none', speedLimit: null, distanceMeters: null, cumulativeMeters: null, isSbl: false, nextSpeedHint: null, ageSec: null, ambiguous: false },
+      { slot: 3, id: null, display: 'Brak w API', source: 'none', speedLimit: null, distanceMeters: null, cumulativeMeters: null, isSbl: false, nextSpeedHint: null, ageSec: null, ambiguous: false },
     ];
   }
+
+  const selfTrainNo = routeCtx?.trainNo || null;
 
   // Semafor #1 — 100% LIVE z API SimRail
   result.push({
@@ -722,16 +761,18 @@ function resolveNextSignals(sig0, dist0, spd0, liveSignalStates, nowMs, preferre
     cumulativeMeters: Number.isFinite(dist0) ? Math.round(dist0) : null,
     ageSec: 0,
     branchCount: 0,
+    ambiguous: false,
+    occupiedBy: null,
   });
 
-  // Semafor #2 i #3 — z żywego grafu szlaku + aktualnych odczytów od innych pociągów + fallback SBL
+  // Budujemy łańcuch 4 semaforów (#2, #3 oraz pomocniczy #4 do propagacji zajętości bloków SBL: S1 -> S5 -> S2!)
   let currentId = sig0.id;
   let prevId = prevSignalId && prevSignalId !== sig0.id ? prevSignalId : null;
   let cumDist = Number.isFinite(dist0) ? dist0 : 0;
   const visited = new Set([sig0.id]);
   if (prevId) visited.add(prevId);
 
-  for (let slot = 2; slot <= 3; slot++) {
+  for (let slot = 2; slot <= 4; slot++) {
     const node = currentId ? signalGraph.nodes[currentId] : null;
     let nextNode = null;
     let edgeAvgDist = null;
@@ -739,28 +780,47 @@ function resolveNextSignals(sig0, dist0, spd0, liveSignalStates, nowMs, preferre
     let branchCount = 0;
     let alternatives = [];
     let isPredictedSbl = false;
+    let ambiguous = false;
+    let matchedRoute = false;
 
-    const candidates = node && node.edges
+    const rawCandidates = node && node.edges
       ? Object.entries(node.edges)
-          .filter(([targetId]) => !visited.has(targetId))
+          .filter(([targetId, edge]) => {
+            if (visited.has(targetId)) return false;
+            const rev = signalGraph.nodes[targetId]?.edges?.[currentId];
+            if (rev && rev.count >= 10 && edge.count <= 2 && rev.count >= edge.count * 10) return false;
+            return true;
+          })
           .map(([targetId, edge]) => {
             const targetNode = signalGraph.nodes[targetId];
-            const prefixBonus =
-              preferredPrefix && targetNode && targetNode.prefix === preferredPrefix ? 100000 : 0;
-            return { targetId, edge, score: prefixBonus + edge.count };
+            const stopHits = routeCtx?.nextStopNorm ? edge.nextStops?.[routeCtx.nextStopNorm] || 0 : 0;
+            const lineHits = routeCtx?.line !== null && routeCtx?.line !== undefined ? edge.lines?.[String(routeCtx.line)] || 0 : 0;
+            const groupHits = routeCtx?.group ? edge.groups?.[routeCtx.group] || 0 : 0;
+            const score = stopHits * 10000 + lineHits * 1000 + (groupHits > 0 ? 100 : 0) + edge.count;
+            return { targetId, edge, targetNode, stopHits, lineHits, groupHits, score };
           })
           .sort((a, b) => b.score - a.score)
       : [];
 
-    if (candidates.length > 0) {
-      const best = candidates[0];
-      nextNode = signalGraph.nodes[best.targetId] || { id: best.targetId, display: best.targetId.replace(/_/g, ' '), shortName: best.targetId, isSbl: false };
+    if (rawCandidates.length > 0) {
+      const best = rawCandidates[0];
+      nextNode = best.targetNode || { id: best.targetId, display: best.targetId.replace(/_/g, ' '), shortName: best.targetId, isSbl: false };
       edgeAvgDist = best.edge.distCount > 0 ? Math.round(best.edge.distSum / best.edge.distCount) : null;
       edgeHits = best.edge.count;
-      branchCount = candidates.length;
-      alternatives = candidates.slice(1, 3).map((c) => c.targetId.replace(/_/g, ' '));
+      branchCount = rawCandidates.length;
+      matchedRoute = best.stopHits > 0 || best.lineHits > 0;
+      const totalHits = rawCandidates.reduce((s, c) => s + c.edge.count, 0);
+      ambiguous = branchCount >= 2 && !matchedRoute && best.edge.count / Math.max(1, totalHits) < 0.85;
+      alternatives = rawCandidates.slice(1, 3).map((c) => c.targetId.replace(/_/g, ' '));
     } else if (currentId) {
-      const sblGuess = inferNextSblSignal(currentId, prevId, visited);
+      const sblGuess = inferNextSblSignal(
+        currentId,
+        prevId,
+        visited,
+        routeCtx?.lat,
+        routeCtx?.lon,
+        routeCtx?.bearing
+      );
       if (sblGuess) {
         nextNode = sblGuess.node;
         edgeAvgDist = sblGuess.estDist;
@@ -769,19 +829,24 @@ function resolveNextSignals(sig0, dist0, spd0, liveSignalStates, nowMs, preferre
     }
 
     if (!nextNode) {
-      result.push({
-        slot,
-        id: null,
-        display: 'Niepoznany odcinek',
-        source: 'unknown',
-        speedLimit: null,
-        distanceMeters: null,
-        cumulativeMeters: null,
-        isSbl: false,
-        nextSpeedHint: null,
-        ageSec: null,
-        branchCount: 0,
-      });
+      if (slot <= 3) {
+        const isBorder = Boolean(node && (node.hits || 0) >= 250 && Object.keys(node.edges || {}).length === 0);
+        result.push({
+          slot,
+          id: null,
+          display: isBorder ? 'Granica mapy / koniec' : 'Brak dalszych danych',
+          source: isBorder ? 'border' : 'unknown',
+          speedLimit: null,
+          distanceMeters: null,
+          cumulativeMeters: null,
+          isSbl: false,
+          nextSpeedHint: null,
+          ageSec: null,
+          branchCount: 0,
+          ambiguous: false,
+          occupiedBy: null,
+        });
+      }
       currentId = null;
       continue;
     }
@@ -792,26 +857,8 @@ function resolveNextSignals(sig0, dist0, spd0, liveSignalStates, nowMs, preferre
       cumDist = null;
     }
 
-    const liveOther = liveSignalStates.get(nextNode.id);
-    let source = isPredictedSbl ? 'predicted' : 'learned';
-    let speedLimit = null;
-    let ageSec = null;
-
-    if (liveOther && nowMs - liveOther.seenAt < 15000) {
-      source = 'live-other';
-      speedLimit = liveOther.speed;
-      ageSec = Math.round((nowMs - liveOther.seenAt) / 1000);
-    } else if (nextNode.lastSpeed !== null && nextNode.lastSpeed !== undefined) {
-      const age = Math.round((nowMs - (nextNode.lastSeenAt || nowMs)) / 1000);
-      if (age <= 180) {
-        source = 'recent';
-        speedLimit = nextNode.lastSpeed;
-      } else {
-        source = isPredictedSbl ? 'predicted' : 'learned';
-        speedLimit = null;
-      }
-      ageSec = age;
-    }
+    const parsedNext = parseSignalRaw(nextNode.id);
+    const isSblNode = Boolean(nextNode.isSbl || parsedNext?.isSbl);
 
     visited.add(nextNode.id);
     result.push({
@@ -821,27 +868,93 @@ function resolveNextSignals(sig0, dist0, spd0, liveSignalStates, nowMs, preferre
       shortName: nextNode.shortName || nextNode.id,
       prefix: nextNode.prefix || null,
       line: nextNode.line || null,
-      isSbl: Boolean(nextNode.isSbl),
-      source,
-      speedLimit,
+      isSbl: isSblNode,
+      isPredictedSbl,
+      source: isPredictedSbl ? 'predicted' : 'learned',
+      speedLimit: null,
       lastKnownSpeed: nextNode.lastSpeed ?? null,
       distanceMeters: edgeAvgDist,
       cumulativeMeters: cumDist !== null ? Math.round(cumDist) : null,
-      ageSec,
+      ageSec: nextNode.lastSeenAt ? Math.round((nowMs - nextNode.lastSeenAt) / 1000) : null,
       edgeHits,
       branchCount,
+      ambiguous,
+      matchedRoute,
       alternatives,
+      occupiedBy: null,
     });
     prevId = currentId;
     currentId = nextNode.id;
   }
 
-  for (let i = 0; i < result.length; i++) {
-    const next = result[i + 1];
-    result[i].nextSpeedHint = next ? next.speedLimit : null;
+  // === INTELIGENTNY SILNIK PKP Ie-1 (ZAJĘTOŚĆ ODSTĘPÓW BLOKOWYCH SBL!) ===
+  // Sprawdza czy inny pociąg aktualnie zajmuje odstęp przed s_{k+1} (tzn. jego SignalInFront === s_{k+1}).
+  function getOccupant(sigId) {
+    if (!sigId) return null;
+    const stInfo = liveSignalStates.get(sigId);
+    if (!stInfo || nowMs - stInfo.seenAt > 15000) return null;
+    if (selfTrainNo && stInfo.trainNo === selfTrainNo) return null;
+    return stInfo;
   }
 
-  return result;
+  // Przejście 1: wyznacz prędkość/stan dla #2, #3 (i pomocniczego #4)
+  for (let i = 1; i < result.length; i++) {
+    const sig = result[i];
+    if (!sig.id) continue;
+    const nextSig = result[i + 1];
+    const occNext = nextSig && nextSig.id ? getOccupant(nextSig.id) : null;
+    const liveSelf = getOccupant(sig.id);
+
+    // A) Odstęp BEZPOŚREDNIO ZA semaforem sig jest zajęty przez pociąg X -> sig MUSI wskazywać S1 (STÓJ)!
+    //    (Na SBL zawsze 100% pewne; na STAC tylko gdy przebieg nie jest niejednoznacznym rozjazdem.)
+    if (occNext && (sig.isSbl || !sig.ambiguous)) {
+      sig.speedLimit = 0;
+      sig.source = 'sbl-occ';
+      sig.occupiedBy = occNext.trainNo || null;
+      sig.ageSec = Math.round((nowMs - occNext.seenAt) / 1000);
+      continue;
+    }
+
+    // B) Inny pociąg jedzie/stoi PRZED samym semaforem sig i melduje jego prawdziwe wskazanie LIVE z API!
+    if (liveSelf) {
+      sig.speedLimit = liveSelf.speed;
+      sig.source = 'live-other';
+      sig.ageSec = Math.round((nowMs - liveSelf.seenAt) / 1000);
+      continue;
+    }
+
+    // C) Semafor SBL (Samoczynna Blokada Liniowa):
+    //    Jeśli odstęp przed nim jest wolny (nikt nie zajmuje [sig -> nextSig]), SBL automatycznie pokazuje Vmax
+    //    (S2 zielone, albo S5 pomarańczowe w Przejściu 2, jeśli nextSig to S1!).
+    if (sig.isSbl && !sig.ambiguous) {
+      sig.speedLimit = 'Vmax';
+      sig.source = sig.isPredictedSbl ? 'predicted' : 'sbl-auto';
+      continue;
+    }
+
+    // D) Semafor stacyjny (STAC) bez zajęcia kolejnego odstępu i bez live pociągu przed sobą:
+    //    uczciwie zostawiamy speedLimit = null (sterowany przez dyżurnego — nie zgadujemy!).
+  }
+
+  // Przejście 2 (od końca do początku: #4 → #3 → #2 → #1): propagacja ostrzeżenia S1 → S5 → S2!
+  // Jeśli pociąg X jedzie przed #3 (zajmuje odstęp za #2), #2 ma S1, a #1 automatycznie przełącza się na S5 (pomarańczowe)!
+  for (let i = result.length - 2; i >= 0; i--) {
+    const next = result[i + 1];
+    if (
+      next &&
+      next.id &&
+      next.speedLimit !== null &&
+      (next.isSbl || !next.ambiguous) &&
+      (next.source === 'sbl-occ' || next.source === 'live-other' || next.source === 'sbl-auto' || next.source === 'predicted')
+    ) {
+      result[i].nextSpeedHint = next.speedLimit;
+    } else {
+      result[i].nextSpeedHint = null;
+    }
+  }
+
+  // Zwracamy dokładnie 3 następne semafory (#1, #2, #3)
+  return result.slice(0, 3);
 }
 
 function estimateTrainProgress(trainObj, edrEntry, st, serverLocalMs) {
@@ -1581,6 +1694,7 @@ async function pollServer(st) {
             rawSpeed: spdRaw,
             seenAt: now,
             minDist: Number.isFinite(dist) ? dist : Infinity,
+            trainNo: String(raw.TrainNoLocal || ''),
           });
         }
         if (!signalOccupants.has(sig.id)) signalOccupants.set(sig.id, []);
@@ -1590,17 +1704,27 @@ async function pollServer(st) {
           vel: Math.round(Number(td.Velocity || 0)),
         });
 
-        // Uczenie krawędzi A -> B
+        // Uczenie krawędzi A -> B (wraz z kontekstem trasy do wyboru właściwego rozjazdu!)
         if (prev && prev.signalId && prev.signalId !== sig.id) {
           const movedM = haversineMeters(prev.lat, prev.lon, lat, lon);
           const timeDeltaSec = (now - prev.seenAt) / 1000;
-          // Odrzucamy teleporty / resety składów
           if (timeDeltaSec > 0 && timeDeltaSec < 25 && movedM < 1800) {
             const estEdgeDist =
               Number.isFinite(dist) && Number.isFinite(prev.distToSig)
                 ? dist - prev.distToSig + movedM
                 : dist;
-            recordSignalEdge(prev.signalId, sig.id, estEdgeDist, now);
+            const edrForCtx = st.edrMap.get(String(raw.TrainNoLocal));
+            const idxForCtx = Number(td.VDDelayedTimetableIndex ?? -1);
+            const stopForCtx =
+              edrForCtx?.stops && Number.isFinite(idxForCtx) && idxForCtx >= 0
+                ? edrForCtx.stops[Math.min(edrForCtx.stops.length - 1, idxForCtx)]
+                : null;
+            const catForCtx = getTrainCategory(raw.TrainName, raw.TrainNoLocal);
+            recordSignalEdge(prev.signalId, sig.id, estEdgeDist, now, {
+              nextStopNorm: stopForCtx ? normalizeName(stopForCtx.name) : null,
+              line: stopForCtx?.line ?? null,
+              group: catForCtx.group,
+            });
           }
         }
       }
@@ -1684,15 +1808,23 @@ async function pollServer(st) {
         }
       }
 
-      // Następne 3 semafory
+      // Następne 3 semafory (z dopasowaniem trasy po następnym przystanku, linii i kategorii!)
       const nextSignals = resolveNextSignals(
         sig,
         Number.isFinite(dist) ? dist : null,
         spdNorm,
         liveStates,
         now,
-        nearestStation?.prefix || null,
-        lastPrevSignalId
+        lastPrevSignalId,
+        {
+          trainNo,
+          nextStopNorm: progress.nextStop?.name ? normalizeName(progress.nextStop.name) : null,
+          line: progress.nextStop?.line ?? null,
+          group: category.group,
+          lat,
+          lon,
+          bearing,
+        }
       );
 
       // Przewidywany czas do semafora #1 w sekundach
